@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import sys
@@ -65,6 +66,52 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     )
     print(result.model_dump_json(indent=2))
     return 0 if result.status in {"active", "unchanged"} else 1
+
+
+def _cmd_ingest_kb(args: argparse.Namespace) -> int:
+    """Ingest every document listed in the knowledge-base manifest; record hash/status back."""
+    from gridsight.config import get_settings
+    from gridsight.ingestion.pipeline import DocumentIngestionPipeline
+
+    kb_dir = Path(get_settings().knowledge_base_dir)
+    manifest_path = kb_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    source_dir = kb_dir / manifest.get("source_dir", "source_pdfs")
+    wanted = set(args.only or [])
+    pipeline = DocumentIngestionPipeline()
+    failures = 0
+    for doc in manifest["documents"]:
+        if wanted and doc["document_id"] not in wanted:
+            continue
+        pdf = source_dir / doc["filename"]
+        if not pdf.exists():
+            print(f"[skipped] {doc['document_id']}: {pdf} not found", file=sys.stderr)
+            doc["status"] = "missing"
+            failures += 1
+            continue
+        print(f"[ingest] {doc['document_id']} <- {pdf.name}", flush=True)
+        result = pipeline.ingest(
+            pdf,
+            document_id=doc["document_id"],
+            revision=doc["revision"],
+            title=doc.get("title"),
+            access_groups=args.access_groups,
+            document_type=doc.get("document_type"),
+            publisher=doc.get("publisher"),
+            publication_year=doc.get("publication_year"),
+            topic=doc.get("topic"),
+            source_url=doc.get("source_url"),
+        )
+        print(result.model_dump_json(indent=2))
+        doc["status"] = result.status
+        if result.status in {"active", "unchanged"}:
+            doc["sha256"] = hashlib.sha256(pdf.read_bytes()).hexdigest()
+        else:
+            failures += 1
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    return 1 if failures else 0
 
 
 def _require_mlflow() -> None:
@@ -159,6 +206,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--source-url", default=None, help="Where the PDF was obtained (provenance)")
     p.add_argument("--access-groups", nargs="+", default=None)
     p.set_defaults(func=_cmd_ingest)
+
+    p = sub.add_parser("ingest-kb", help="Ingest every PDF listed in the knowledge-base manifest")
+    p.add_argument("--only", nargs="+", default=None, help="Restrict to these document IDs")
+    p.add_argument("--access-groups", nargs="+", default=None)
+    p.set_defaults(func=_cmd_ingest_kb)
 
     p = sub.add_parser("evaluate", help="Run the retrieval/answer evaluation harness")
     p.add_argument("--dataset", required=True, help="JSON evaluation dataset")
