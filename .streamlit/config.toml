@@ -1,0 +1,22 @@
+[theme]
+# Graphite + emerald: widgets start from these colors before src/gridsight/ui/style.css loads.
+# primaryColor drives focus rings, radios, toggles and selections: emerald, never the default red.
+base = "dark"
+primaryColor = "#34D399"
+backgroundColor = "#0B0C0C"
+secondaryBackgroundColor = "#111312"
+textColor = "#EEF2EF"
+borderColor = "rgba(238,242,239,0.14)"
+baseRadius = "10px"
+redColor = "#F5B05B"
+greenColor = "#34D399"
+font = "sans serif"
+
+[theme.sidebar]
+backgroundColor = "#080909"
+secondaryBackgroundColor = "#111312"
+
+[server]
+headless = true
+enableCORS = true
+enableXsrfProtection = true

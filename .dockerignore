@@ -1,0 +1,14 @@
+.venv
+.git
+**/__pycache__
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.env
+docs
+tests
+models
+mlruns
+mlartifacts
+docker/volumes
+data

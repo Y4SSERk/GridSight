@@ -1,0 +1,10 @@
+# Secret scanning (gitleaks): pre-commit hook and the `security` CI job.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Throwaway credentials of the CI service containers and the unit-test fallbacks; never real secrets"
+regexes = [
+  '''ci-approval-secret-key-0123456789abcdef''',
+  '''test-only-[a-z_]+-0123456789abcdef''',
+]

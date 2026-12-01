@@ -1,0 +1,61 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "gridsight-api",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "python",
+        "-m",
+        "uvicorn",
+        "gridsight.api.app:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8000"
+      ],
+      "env": {
+        "HF_HUB_OFFLINE": "1"
+      },
+      "port": 8000
+    },
+    {
+      "name": "gridsight-ui",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "python",
+        "-m",
+        "streamlit",
+        "run",
+        "src/gridsight/ui/app.py",
+        "--server.port",
+        "8501",
+        "--server.address",
+        "127.0.0.1"
+      ],
+      "env": {
+        "HF_HUB_OFFLINE": "1"
+      },
+      "port": 8501
+    },
+    {
+      "name": "gridsight-ui-preview",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "python",
+        "-m",
+        "streamlit",
+        "run",
+        ".claude/preview_ui.py",
+        "--server.port",
+        "8502",
+        "--server.address",
+        "127.0.0.1"
+      ],
+      "port": 8502
+    }
+  ]
+}

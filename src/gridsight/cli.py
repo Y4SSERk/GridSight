@@ -1,0 +1,232 @@
+"""GridSight administration CLI.
+
+    uv run gridsight set-password tech-01            # prompts for the password
+    uv run gridsight ingest iea_el_imaging_2018.pdf --document-id IEA-PVPS-EL-2018 --revision 1.0 \\
+        --title "..." --publisher "IEA PVPS" --publication-year 2018 --document-type report \\
+        --topic "electroluminescence imaging"  # bare names resolve in data/knowledge_base/source_pdfs
+    uv run gridsight evaluate [--dataset path.json] [--mlflow]
+    uv run gridsight finetune-reranker --document-id <DOCUMENT_ID> [--epochs 2] [--mlflow]
+    uv run gridsight purge                            # retention policy (schedule nightly)
+    uv run gridsight mcp                              # MCP server over stdio
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def _cmd_set_password(args: argparse.Namespace) -> int:
+    from gridsight.security.auth import MIN_PASSWORD_LENGTH, AuthService
+
+    for attempt in range(3):
+        if attempt:
+            print("Try again.", file=sys.stderr)
+        pwd = getpass.getpass(f"New password for {args.username}: ")
+        if len(pwd) < MIN_PASSWORD_LENGTH:
+            print(
+                f"Too short: use at least {MIN_PASSWORD_LENGTH} characters ({len(pwd)} entered).",
+                file=sys.stderr,
+            )
+            continue
+        if pwd != getpass.getpass("Repeat: "):
+            print("The two passwords differ.", file=sys.stderr)
+            continue
+        AuthService().set_password(args.username, pwd)
+        print(f"Password updated for {args.username}.")
+        return 0
+    print("Password not changed.", file=sys.stderr)
+    return 1
+
+
+def _cmd_ingest(args: argparse.Namespace) -> int:
+    from gridsight.config import get_settings
+    from gridsight.ingestion.pipeline import DocumentIngestionPipeline
+
+    pdf = Path(args.pdf)
+    if not pdf.exists() and pdf.parent == Path():
+        pdf = Path(get_settings().knowledge_base_dir) / "source_pdfs" / pdf
+    result = DocumentIngestionPipeline().ingest(
+        pdf,
+        document_id=args.document_id,
+        revision=args.revision,
+        title=args.title,
+        equipment_family=args.equipment_family,
+        access_groups=args.access_groups,
+        document_type=args.document_type,
+        publisher=args.publisher,
+        publication_year=args.publication_year,
+        topic=args.topic,
+        source_url=args.source_url,
+    )
+    print(result.model_dump_json(indent=2))
+    return 0 if result.status in {"active", "unchanged"} else 1
+
+
+def _require_mlflow() -> None:
+    """Check MLflow before a long run, not after it (MLflow is started on demand)."""
+    from gridsight.config import get_settings
+    from gridsight.experiment.tracking import require_mlflow
+
+    try:
+        require_mlflow(get_settings().mlflow_tracking_uri)
+    except RuntimeError as exc:
+        raise SystemExit(f"error: {exc}") from None
+
+
+def _cmd_evaluate(args: argparse.Namespace) -> int:
+    from gridsight.evaluation.harness import load_dataset, run_evaluation
+
+    if args.mlflow:
+        _require_mlflow()
+    report = run_evaluation(load_dataset(args.dataset), log_to_mlflow=args.mlflow)
+    summary = report.summary()
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    if args.check_targets:
+        from gridsight.evaluation.harness import target_failures
+
+        failures = target_failures(summary)
+        for failure in failures:
+            print(f"QUALITY GATE FAILED: {failure}", file=sys.stderr)
+        if failures:
+            return 1
+        print("Quality gate passed: every metric meets its target.", file=sys.stderr)
+    return 0
+
+
+def _cmd_finetune_reranker(args: argparse.Namespace) -> int:
+    from gridsight.experiment.reranker_adaptation import run_reranker_adaptation
+
+    if args.mlflow:
+        _require_mlflow()
+    reference = None
+    if args.reference_dataset != "none":
+        from gridsight.evaluation.harness import load_dataset
+
+        reference = load_dataset(args.reference_dataset)
+    report = run_reranker_adaptation(
+        args.document_id,
+        reference_dataset=reference,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        trainable_layers=args.trainable_layers or None,
+        log_to_mlflow=args.mlflow,
+    )
+    print(json.dumps({k: report[k] for k in ("ablation", "promoted", "decision")}, indent=2))
+    return 0
+
+
+def _cmd_purge(_: argparse.Namespace) -> int:
+    from gridsight.maintenance import purge
+
+    print(json.dumps(purge(), indent=2))
+    return 0
+
+
+def _cmd_mcp(_: argparse.Namespace) -> int:
+    from gridsight.mcp.server import main
+
+    main()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    # Windows consoles default to cp1252; libraries printing emoji (MLflow) must not crash.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+    parser = argparse.ArgumentParser(prog="gridsight")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("set-password", help="Set a user's password (scrypt)")
+    p.add_argument("username")
+    p.set_defaults(func=_cmd_set_password)
+
+    p = sub.add_parser("ingest", help="Ingest a PDF as a new document revision")
+    p.add_argument("pdf")
+    p.add_argument("--document-id", required=True)
+    p.add_argument("--revision", required=True)
+    p.add_argument("--title", default=None)
+    p.add_argument("--equipment-family", default=None)
+    p.add_argument("--document-type", default=None, help="e.g. report, guideline, fact_sheet")
+    p.add_argument("--publisher", default=None)
+    p.add_argument("--publication-year", type=int, default=None)
+    p.add_argument("--topic", default=None)
+    p.add_argument("--source-url", default=None, help="Where the PDF was obtained (provenance)")
+    p.add_argument("--access-groups", nargs="+", default=None)
+    p.set_defaults(func=_cmd_ingest)
+
+    p = sub.add_parser("evaluate", help="Run the retrieval/answer evaluation harness")
+    p.add_argument("--dataset", required=True, help="JSON evaluation dataset")
+    p.add_argument("--mlflow", action="store_true", help="Log metrics to MLflow")
+    p.add_argument(
+        "--check-targets",
+        action="store_true",
+        help="Exit with status 1 if a metric is below its target (quality gate)",
+    )
+    p.set_defaults(func=_cmd_evaluate)
+
+    p = sub.add_parser(
+        "finetune-reranker", help="Fine-tune the reranker; promote it only if it ranks better"
+    )
+    p.add_argument("--document-id", required=True)
+    p.add_argument("--epochs", type=int, default=2)
+    p.add_argument("--batch-size", type=int, default=8)
+    p.add_argument(
+        "--trainable-layers",
+        type=int,
+        default=4,
+        help="Top encoder layers to train (0 = all; small values fit CPU-only hosts)",
+    )
+    p.add_argument(
+        "--reference-dataset",
+        default="none",
+        help="Human-written questions the checkpoint must not regress on: a dataset "
+        "JSON path, or 'none'",
+    )
+    p.add_argument("--mlflow", action="store_true", help="Log the run to MLflow")
+    p.set_defaults(func=_cmd_finetune_reranker)
+
+    p = sub.add_parser("purge", help="Apply the retention policy (run periodically)")
+    p.set_defaults(func=_cmd_purge)
+
+    p = sub.add_parser("mcp", help="Run the MCP tool server over stdio")
+    p.set_defaults(func=_cmd_mcp)
+
+    args = parser.parse_args(argv)
+    from gridsight.security.auth import AuthError
+
+    try:
+        return int(args.func(args))
+    except KeyboardInterrupt:
+        print("\nCancelled.", file=sys.stderr)
+        return 130
+    except (AuthError, ValueError, FileNotFoundError, RuntimeError) as exc:
+        # Expected, user-facing failures (bad input, unknown user, missing file, service
+        # down, missing settings): one readable line. GRIDSIGHT_DEBUG=1 shows the traceback.
+        if os.environ.get("GRIDSIGHT_DEBUG") == "1":
+            raise
+        print(f"error: {_first_line(exc)}", file=sys.stderr)
+        return 1
+
+
+def _first_line(exc: BaseException) -> str:
+    """A one-line message; settings validation errors list each problem by field."""
+    from pydantic import ValidationError
+
+    if isinstance(exc, ValidationError):
+        parts = []
+        for err in exc.errors():
+            field = ".".join(str(p) for p in err["loc"])
+            msg = str(err["msg"]).removeprefix("Value error, ")
+            parts.append(f"{field.upper()}: {msg}" if field else msg)
+        return "invalid settings (.env): " + "; ".join(parts)
+    return str(exc).strip() or type(exc).__name__
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

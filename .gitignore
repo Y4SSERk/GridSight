@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# GridSight knowledge base: source PDFs are placed manually and not versioned
+data/knowledge_base/source_pdfs/*
+!data/knowledge_base/source_pdfs/.gitkeep
+data/knowledge_base/processed/*
+!data/knowledge_base/processed/.gitkeep
