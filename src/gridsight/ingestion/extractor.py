@@ -20,6 +20,7 @@ import pymupdf
 from PIL import Image
 
 from gridsight.domain.models import ElementType, ExtractedChunk
+from gridsight.ingestion.progress import report
 
 logger = logging.getLogger(__name__)
 pymupdf.no_recommend_layout()  # silence the optional-package hint printed on every run
@@ -92,6 +93,7 @@ class PDFExtractor:
 
                 page_chunks = self._process_page(page, page_number)
                 chunks.extend(page_chunks)
+                report("extracting pages", page_number, len(doc), every=5)
         finally:
             doc.close()
 

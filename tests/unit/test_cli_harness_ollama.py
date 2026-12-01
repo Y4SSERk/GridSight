@@ -41,6 +41,37 @@ def test_cli_set_password_confirms_and_rejects_mismatch() -> None:
     auth.set_password.assert_not_called()
 
 
+def test_cli_equipment_admin_dispatch(capsys: pytest.CaptureFixture[str]) -> None:
+    auth = MagicMock()
+    auth.register_equipment.return_value = "INV-01"
+    auth.grant_equipment.return_value = "INV-01"
+    with patch("gridsight.security.auth.AuthService", return_value=auth):
+        argv = ["add-equipment", "inv-01", "--name", "Inv 1", "--model", "M", "--site", "S"]
+        assert cli_main(argv) == 0
+        auth.register_equipment.assert_called_once_with("inv-01", "Inv 1", "M", "S")
+
+        assert cli_main(["grant", "tech-01", "inv-01"]) == 0
+        auth.grant_equipment.assert_called_with("tech-01", "inv-01", ["read"])
+        argv = ["grant", "tech-01", "inv-01", "--permissions", "read", "ticket_create"]
+        assert cli_main(argv) == 0
+        auth.grant_equipment.assert_called_with("tech-01", "inv-01", ["read", "ticket_create"])
+
+        auth.revoke_equipment.return_value = False
+        assert cli_main(["revoke", "tech-01", "inv-01"]) == 1
+    assert "INV-01" in capsys.readouterr().out
+
+
+def test_grant_rejects_unknown_permission_and_bad_id() -> None:
+    from gridsight.security.auth import AuthService
+
+    service = AuthService(settings=MagicMock(), engine=MagicMock())
+    with pytest.raises(ValueError, match="allowed: read, ticket_create"):
+        service.grant_equipment("tech-01", "INV-01", ["write"])
+    with pytest.raises(ValueError, match="1-100"):
+        service.grant_equipment("tech-01", "   ", ["read"])
+    service.engine.begin.assert_not_called()  # rejected before touching the database
+
+
 def test_cli_ingest_passes_arguments_and_reports_status(capsys: pytest.CaptureFixture[str]) -> None:
     pipeline = MagicMock()
     pipeline.ingest.return_value = IngestionResult(

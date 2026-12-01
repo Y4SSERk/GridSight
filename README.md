@@ -16,15 +16,18 @@ data/knowledge_base/
 └── manifest.json    # catalogue: title, publisher, year, type, topic, provenance per PDF
 ```
 
-Fill each manifest entry from the PDF's title page, then ingest (a bare file name resolves in
-`source_pdfs/`; page numbers are kept per element for citations):
+The manifest is already filled for the four PV source documents. With the services up
+(see Quick start), ingest them all in one go — page numbers are kept per element for citations,
+and each entry's `sha256`/`status` is written back to the manifest (re-runs are no-ops for
+unchanged files):
 
 ```
 uv run alembic upgrade head
-uv run gridsight ingest iea_el_imaging_2018.pdf --document-id IEA-PVPS-EL-2018 --revision 1.0 \
-    --title "<title>" --publisher "<publisher>" --publication-year <year> \
-    --document-type <type> --topic "<topic>" --source-url "<url>"
+uv run gridsight ingest-kb                                   # all documents
+uv run gridsight ingest-kb --only IEA-PVPS-OM-2022           # a single one
 ```
+
+A single PDF can still be ingested by hand with `uv run gridsight ingest <file> --document-id ...`.
 
 ## Quick start
 

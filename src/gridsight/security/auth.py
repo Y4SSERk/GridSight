@@ -33,7 +33,17 @@ ROLE_ACCESS_GROUPS: dict[str, list[str]] = {
     "admin": ["default", "technicians", "supervisors"],
 }
 
+EQUIPMENT_PERMISSIONS: tuple[str, ...] = ("read", "ticket_create")
+
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 1
+
+
+def _normalise_equipment_id(equipment_id: str) -> str:
+    """Equipment IDs are matched upper-case (see Principal.can)."""
+    eq_id = equipment_id.strip().upper()
+    if not eq_id or len(eq_id) > 100:
+        raise ValueError("Equipment ID must be 1-100 characters.")
+    return eq_id
 
 
 MIN_PASSWORD_LENGTH = 10
@@ -142,6 +152,93 @@ class AuthService:
             )
             if res.rowcount != 1:
                 raise AuthError(f"Unknown user {username!r}")
+
+    def register_equipment(self, equipment_id: str, name: str, model: str, site: str) -> str:
+        """Create or update an equipment record; returns the normalised (upper-case) ID."""
+        eq_id = _normalise_equipment_id(equipment_id)
+        with self.engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO equipment (equipment_id, name, model, site)
+                    VALUES (:id, :name, :model, :site)
+                    ON CONFLICT (equipment_id) DO UPDATE
+                    SET name = EXCLUDED.name, model = EXCLUDED.model, site = EXCLUDED.site
+                    """
+                ),
+                {"id": eq_id, "name": name, "model": model, "site": site},
+            )
+            audit(conn, None, "EQUIPMENT_REGISTERED", "equipment", eq_id)
+        return eq_id
+
+    def grant_equipment(self, username: str, equipment_id: str, permissions: list[str]) -> str:
+        """Give a user these permissions on one equipment (replaces any earlier grant)."""
+        eq_id = _normalise_equipment_id(equipment_id)
+        perms = sorted(set(permissions))
+        unknown = [p for p in perms if p not in EQUIPMENT_PERMISSIONS]
+        if unknown or not perms:
+            allowed = ", ".join(EQUIPMENT_PERMISSIONS)
+            raise ValueError(f"Unknown permission(s) {unknown or '[]'}; allowed: {allowed}")
+        with self.engine.begin() as conn:
+            user = (
+                conn.execute(
+                    text("SELECT id, role FROM users WHERE username = :u"), {"u": username}
+                )
+                .mappings()
+                .first()
+            )
+            if not user:
+                raise AuthError(f"Unknown user {username!r}")
+            if not conn.execute(
+                text("SELECT 1 FROM equipment WHERE equipment_id = :e"), {"e": eq_id}
+            ).first():
+                raise ValueError(
+                    f"Unknown equipment {eq_id!r}: register it first with add-equipment"
+                )
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO user_equipment_access (user_id, equipment_id, role, permissions)
+                    VALUES (:u, :e, :role, CAST(:perms AS varchar[]))
+                    ON CONFLICT (user_id, equipment_id) DO UPDATE
+                    SET role = EXCLUDED.role, permissions = EXCLUDED.permissions
+                    """
+                ),
+                {"u": user["id"], "e": eq_id, "role": user["role"], "perms": perms},
+            )
+            audit(
+                conn,
+                None,
+                "EQUIPMENT_GRANTED",
+                "equipment",
+                eq_id,
+                details={"username": username, "permissions": perms},
+            )
+        return eq_id
+
+    def revoke_equipment(self, username: str, equipment_id: str) -> bool:
+        """Remove a user's access to one equipment; False if there was none."""
+        eq_id = _normalise_equipment_id(equipment_id)
+        with self.engine.begin() as conn:
+            res = conn.execute(
+                text(
+                    """
+                    DELETE FROM user_equipment_access a USING users u
+                    WHERE a.user_id = u.id AND u.username = :u AND a.equipment_id = :e
+                    """
+                ),
+                {"u": username, "e": eq_id},
+            )
+            if res.rowcount:
+                audit(
+                    conn,
+                    None,
+                    "EQUIPMENT_REVOKED",
+                    "equipment",
+                    eq_id,
+                    details={"username": username},
+                )
+            return bool(res.rowcount)
 
     def _recent_failures(self, username: str, client_ip: str | None) -> int:
         with self.engine.connect() as conn:

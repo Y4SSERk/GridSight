@@ -1,6 +1,9 @@
 """GridSight administration CLI.
 
     uv run gridsight set-password tech-01            # prompts for the password
+    uv run gridsight add-equipment INV-01 --name "Inverter 1" --model "..." --site "..."
+    uv run gridsight grant tech-01 INV-01 --permissions read ticket_create
+    uv run gridsight revoke tech-01 INV-01
     uv run gridsight ingest iea_el_imaging_2018.pdf --document-id IEA-PVPS-EL-2018 --revision 1.0 \\
         --title "..." --publisher "IEA PVPS" --publication-year 2018 --document-type report \\
         --topic "electroluminescence imaging"  # bare names resolve in data/knowledge_base/source_pdfs
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import sys
@@ -43,6 +47,32 @@ def _cmd_set_password(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_add_equipment(args: argparse.Namespace) -> int:
+    from gridsight.security.auth import AuthService
+
+    eq_id = AuthService().register_equipment(args.equipment_id, args.name, args.model, args.site)
+    print(f"Equipment {eq_id} registered.")
+    return 0
+
+
+def _cmd_grant(args: argparse.Namespace) -> int:
+    from gridsight.security.auth import AuthService
+
+    eq_id = AuthService().grant_equipment(args.username, args.equipment_id, args.permissions)
+    print(f"{args.username} now has {', '.join(sorted(set(args.permissions)))} on {eq_id}.")
+    return 0
+
+
+def _cmd_revoke(args: argparse.Namespace) -> int:
+    from gridsight.security.auth import AuthService
+
+    if AuthService().revoke_equipment(args.username, args.equipment_id):
+        print(f"Access of {args.username} to {args.equipment_id.strip().upper()} revoked.")
+        return 0
+    print(f"{args.username} had no access to {args.equipment_id.strip().upper()}.", file=sys.stderr)
+    return 1
+
+
 def _cmd_ingest(args: argparse.Namespace) -> int:
     from gridsight.config import get_settings
     from gridsight.ingestion.pipeline import DocumentIngestionPipeline
@@ -65,6 +95,52 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     )
     print(result.model_dump_json(indent=2))
     return 0 if result.status in {"active", "unchanged"} else 1
+
+
+def _cmd_ingest_kb(args: argparse.Namespace) -> int:
+    """Ingest every document listed in the knowledge-base manifest; record hash/status back."""
+    from gridsight.config import get_settings
+    from gridsight.ingestion.pipeline import DocumentIngestionPipeline
+
+    kb_dir = Path(get_settings().knowledge_base_dir)
+    manifest_path = kb_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    source_dir = kb_dir / manifest.get("source_dir", "source_pdfs")
+    wanted = set(args.only or [])
+    pipeline = DocumentIngestionPipeline()
+    failures = 0
+    for doc in manifest["documents"]:
+        if wanted and doc["document_id"] not in wanted:
+            continue
+        pdf = source_dir / doc["filename"]
+        if not pdf.exists():
+            print(f"[skipped] {doc['document_id']}: {pdf} not found", file=sys.stderr)
+            doc["status"] = "missing"
+            failures += 1
+            continue
+        print(f"[ingest] {doc['document_id']} <- {pdf.name}", flush=True)
+        result = pipeline.ingest(
+            pdf,
+            document_id=doc["document_id"],
+            revision=doc["revision"],
+            title=doc.get("title"),
+            access_groups=args.access_groups,
+            document_type=doc.get("document_type"),
+            publisher=doc.get("publisher"),
+            publication_year=doc.get("publication_year"),
+            topic=doc.get("topic"),
+            source_url=doc.get("source_url"),
+        )
+        print(result.model_dump_json(indent=2))
+        doc["status"] = result.status
+        if result.status in {"active", "unchanged"}:
+            doc["sha256"] = hashlib.sha256(pdf.read_bytes()).hexdigest()
+        else:
+            failures += 1
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    return 1 if failures else 0
 
 
 def _require_mlflow() -> None:
@@ -146,6 +222,29 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("username")
     p.set_defaults(func=_cmd_set_password)
 
+    p = sub.add_parser("add-equipment", help="Register (or update) a piece of PV equipment")
+    p.add_argument("equipment_id")
+    p.add_argument("--name", required=True)
+    p.add_argument("--model", required=True)
+    p.add_argument("--site", required=True)
+    p.set_defaults(func=_cmd_add_equipment)
+
+    p = sub.add_parser("grant", help="Give a user permissions on one equipment")
+    p.add_argument("username")
+    p.add_argument("equipment_id")
+    p.add_argument(
+        "--permissions",
+        nargs="+",
+        default=["read"],
+        help="read and/or ticket_create (default: read)",
+    )
+    p.set_defaults(func=_cmd_grant)
+
+    p = sub.add_parser("revoke", help="Remove a user's access to one equipment")
+    p.add_argument("username")
+    p.add_argument("equipment_id")
+    p.set_defaults(func=_cmd_revoke)
+
     p = sub.add_parser("ingest", help="Ingest a PDF as a new document revision")
     p.add_argument("pdf")
     p.add_argument("--document-id", required=True)
@@ -159,6 +258,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--source-url", default=None, help="Where the PDF was obtained (provenance)")
     p.add_argument("--access-groups", nargs="+", default=None)
     p.set_defaults(func=_cmd_ingest)
+
+    p = sub.add_parser("ingest-kb", help="Ingest every PDF listed in the knowledge-base manifest")
+    p.add_argument("--only", nargs="+", default=None, help="Restrict to these document IDs")
+    p.add_argument("--access-groups", nargs="+", default=None)
+    p.set_defaults(func=_cmd_ingest_kb)
 
     p = sub.add_parser("evaluate", help="Run the retrieval/answer evaluation harness")
     p.add_argument("--dataset", required=True, help="JSON evaluation dataset")
