@@ -1,0 +1,213 @@
+name: gridsight
+# Security: infrastructure ports are published on 127.0.0.1 only (reachable from this machine,
+# not from the LAN). Containers still reach each other by service name on the compose network.
+# Set API_BIND_ADDRESS=0.0.0.0 only behind TLS (reverse proxy) to expose the API to the LAN.
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL 16 — Sole relational system of record
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: gridsight-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-gridsight}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-gridsight}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    command: >
+      postgres
+        -c shared_buffers=128MB
+        -c work_mem=4MB
+        -c maintenance_work_mem=64MB
+        -c max_connections=50
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gridsight}" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ---------------------------------------------------------------------------
+  # Qdrant v1.20.2 — Vector search engine
+  # ---------------------------------------------------------------------------
+  qdrant:
+    image: qdrant/qdrant:v1.20.2
+    container_name: gridsight-qdrant
+    restart: unless-stopped
+    environment:
+      # Every Qdrant request must carry this key (REST and gRPC).
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
+    ports:
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrantdata:/qdrant/storage
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    healthcheck:
+      test: [ "CMD-SHELL", "bash -c ': > /dev/tcp/127.0.0.1/6333' || exit 1" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ---------------------------------------------------------------------------
+  # Silo (MinIO-compatible) — S3 object storage
+  # Community drop-in MinIO fork by Pigsty, replacing archived Docker Hub minio
+  # ---------------------------------------------------------------------------
+  minio:
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    container_name: gridsight-minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-gridsight}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY in .env}
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - miniodata:/data
+    command: server /data --console-address ":9001"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    healthcheck:
+      test: [ "CMD", "silo", "healthcheck", "ready" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  # ---------------------------------------------------------------------------
+  # MLflow Tracking Server — backed by dedicated PostgreSQL DB + S3 Artifacts
+  # Opt-in (~1.5 GB RAM), only needed to log or browse experiments (`--mlflow`):
+  #   docker compose --profile experiment up -d mlflow     (stop it again: docker compose stop mlflow)
+  # Its runs are kept in PostgreSQL (mlflow_db) and MinIO while it is stopped.
+  # ---------------------------------------------------------------------------
+  mlflow:
+    profiles: ["experiment"]
+    image: ghcr.io/mlflow/mlflow:v3.18.0-full
+    container_name: gridsight-mlflow
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-gridsight}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-gridsight}
+      MLFLOW_DB: mlflow_db
+      MINIO_ENDPOINT: "http://minio:9000"
+      AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:-gridsight}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY in .env}
+      MLFLOW_S3_ENDPOINT_URL: "http://minio:9000"
+      AWS_DEFAULT_REGION: "us-east-1"
+      MLFLOW_ARTIFACTS_BUCKET: mlflow-artifacts
+    volumes:
+      - ./init_mlflow.py:/opt/mlflow/init_mlflow.py:ro
+    ports:
+      - "127.0.0.1:5000:5000"
+    command: [ "python", "/opt/mlflow/init_mlflow.py" ]
+    deploy:
+      resources:
+        limits:
+          memory: 2G  # MLflow 3.x server exceeds 1G at startup
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ---------------------------------------------------------------------------
+  # GridSight API (opt-in: docker compose --profile app up -d)
+  # ---------------------------------------------------------------------------
+  api:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: gridsight-api:latest
+    container_name: gridsight-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    env_file: ../.env
+    environment:
+      # Inside the compose network, services listen on their container ports; the host
+      # ports from .env (e.g. POSTGRES_PORT=5433) must not leak in here.
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+      MINIO_ENDPOINT: minio:9000
+      # Address(es) of your TLS reverse proxy, trusted for X-Forwarded-For.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434}
+      HF_HOME: /home/gridsight/.cache/huggingface
+    volumes:
+      # Model weights (~8 GB) are downloaded once and kept across container rebuilds.
+      - hfcache:/home/gridsight/.cache/huggingface
+      # Fine-tuned reranker promoted by `gridsight finetune-reranker` (optional).
+      - ../models:/app/models:ro
+      # Knowledge-base PDFs placed manually on the host (read by `gridsight ingest`).
+      - ../data/knowledge_base:/app/data/knowledge_base:ro
+    ports:
+      - "${API_BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    deploy:
+      resources:
+        limits:
+          # BGE-M3 + Jina CLIP v2 + BGE reranker on CPU (Ollama runs outside the container).
+          memory: 10G
+
+  # ---------------------------------------------------------------------------
+  # Retention purge (opt-in with the API): expired sessions, unused approvals, old audit
+  # rows, and data of failed / old superseded revisions. Runs once a day.
+  # ---------------------------------------------------------------------------
+  purge:
+    profiles: ["app"]
+    image: gridsight-api:latest
+    container_name: gridsight-purge
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_started
+    env_file: ../.env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+      MINIO_ENDPOINT: minio:9000
+    command: ["sh", "-c", "while true; do gridsight purge; sleep ${PURGE_INTERVAL_SECONDS:-86400}; done"]
+    healthcheck:
+      disable: true
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+volumes:
+  hfcache:
+  pgdata:
+  qdrantdata:
+  miniodata:

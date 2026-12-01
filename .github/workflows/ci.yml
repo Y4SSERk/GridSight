@@ -1,0 +1,101 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  POSTGRES_PASSWORD: ci_pg_password
+  MINIO_ACCESS_KEY: gridsight
+  MINIO_SECRET_KEY: ci_minio_password
+  QDRANT_API_KEY: ci_qdrant_key
+  APPROVAL_SECRET_KEY: ci-approval-secret-key-0123456789abcdef
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - name: Install (runtime incl. model stack + dev + experiment + ui)
+        run: uv sync --frozen --extra dev --extra experiment --extra ui
+      - name: Tesseract OCR (exercises the real OCR test)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-fra
+      - name: Lint
+        run: uv run ruff check . && uv run ruff format --check src tests
+      - name: Type-check
+        run: uv run mypy src
+      - name: Unit tests
+        run: uv run pytest tests/unit -q
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: quality
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gridsight
+          POSTGRES_PASSWORD: ci_pg_password
+          POSTGRES_DB: gridsight
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U gridsight" --health-interval 5s --health-retries 10
+      qdrant:
+        image: qdrant/qdrant:v1.20.2
+        env:
+          QDRANT__SERVICE__API_KEY: ci_qdrant_key
+        ports: ["6333:6333"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start MinIO-compatible object storage
+        run: |
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER=$MINIO_ACCESS_KEY -e MINIO_ROOT_PASSWORD=$MINIO_SECRET_KEY \
+            docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z server /data
+          for i in $(seq 1 30); do curl -sf http://localhost:9000/minio/health/ready && break; sleep 2; done
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - name: Install
+        run: uv sync --frozen --extra dev --extra experiment
+      - name: Integration tests (own throwaway DB; MLflow server not provisioned in CI)
+        run: uv run pytest tests/integration -q -m "not mlflow"
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # scan the whole history for secrets
+      - name: Secret scan (gitleaks, config in .gitleaks.toml)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 \
+            git /repo --config /repo/.gitleaks.toml --no-banner --redact
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+      - name: Dependency vulnerability scan (pip-audit)
+        # Accepted advisories: transformers 4.x / sentence-transformers 3.x are held below 5.x
+        # on purpose (pyproject.toml: 5.x changes Jina CLIP v2's image vectors and breaks the
+        # index). They concern loading untrusted models; GridSight loads only fixed models at
+        # pinned commits (config.py *_revision). Any NEW advisory fails this job. Re-check this
+        # list when upgrading to transformers 5 (with a full re-index and `gridsight evaluate`).
+        run: |
+          uv export --frozen --no-hashes --all-extras --no-emit-project -o requirements.txt
+          sed -i 's/+cpu//' requirements.txt
+          uvx pip-audit -r requirements.txt --no-deps --disable-pip --progress-spinner off \
+            --ignore-vuln PYSEC-2026-4164 \
+            --ignore-vuln PYSEC-2025-217 \
+            --ignore-vuln PYSEC-2026-2288 \
+            --ignore-vuln PYSEC-2026-2289 \
+            --ignore-vuln PYSEC-2026-2290 \
+            --ignore-vuln PYSEC-2026-3929 \
+            --ignore-vuln PYSEC-2026-4174

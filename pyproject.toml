@@ -1,0 +1,160 @@
+[project]
+name = "gridsight"
+version = "0.2.0"
+description = "Evidence-grounded multimodal AI assistant for solar PV inspection and maintenance"
+requires-python = ">=3.14,<3.15"
+license = { text = "MIT" }
+authors = [{ name = "Yassine" }]
+readme = "README.md"
+
+# Runtime: API, workflow, storage clients, PDF extraction and the model stack (BGE-M3, Jina CLIP
+# v2, BGE reranker). The web UI and MLflow experiment tracking are extras.
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn[standard]>=0.32,<1",
+    "python-multipart>=0.0.12",
+    "langgraph>=1.0.10,<2",
+    "fastmcp>=3.2,<4",
+    "sqlalchemy>=2.0,<3",
+    "psycopg2-binary>=2.9,<3",
+    "alembic>=1.14,<2",
+    "qdrant-client>=1.12,<2",
+    "minio>=7.2,<8",
+    "pymupdf>=1.24,<2",
+    "pillow>=13,<14",
+    "numpy>=2,<3",
+    "pydantic>=2.9,<3",
+    "pydantic-settings>=2.6,<3",
+    # Held below 5.x on purpose: under transformers 5 / sentence-transformers 5, Jina CLIP v2's
+    # remote code yields different image vectors (cosine ~0.29 vs the indexed ones), silently
+    # breaking visual search for existing indexes. Upgrade only together with a full re-index
+    # and `gridsight evaluate`. Residual advisories concern model loading; only fixed models
+    # are loaded, from the local offline cache.
+    "sentence-transformers>=3.4,<4",
+    "transformers>=4.57,<5",
+    # CPU-only builds (see [tool.uv.sources]): GridSight runs its models on CPU, and the
+    # default Linux wheels pull ~3-4 GB of unused NVIDIA CUDA libraries into the image.
+    "torch>=2.5,<3",
+    "torchvision>=0.20,<1",
+    "einops>=0.8,<1",
+    "timm>=1.0,<2",
+    "psutil>=5.9,<7",
+]
+
+[project.optional-dependencies]
+ui = ["streamlit>=1.38,<2", "httpx>=0.27,<1"]
+experiment = [
+    "mlflow>=2.17,<4",
+    "pyarrow>=26.0.0,<27",
+    "boto3>=1.35,<2",
+]
+dev = [
+    "pytest>=9.0.3,<10",
+    "ruff>=0.8,<1",
+    "mypy>=1.13,<2",
+    "pre-commit>=4,<5",
+    "types-psutil>=5.9,<7",
+    "httpx>=0.27,<1",
+]
+
+[project.scripts]
+gridsight = "gridsight.cli:main"
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gridsight"]
+
+# ---------------------------------------------------------------------------
+# Ruff
+# ---------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+src = ["src", "tests"]
+exclude = ["scratch"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "N",    # pep8-naming
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "SIM",  # flake8-simplify
+    "TCH",  # flake8-type-checking
+    "RUF",  # ruff-specific
+]
+ignore = [
+    "E501",   # line too long (formatter handles this)
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["gridsight"]
+
+[tool.ruff.lint.flake8-type-checking]
+runtime-evaluated-base-classes = ["pydantic.BaseModel"]
+
+# ---------------------------------------------------------------------------
+# Mypy
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.14"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = [
+    "qdrant_client.*",
+    "minio.*",
+    "mlflow.*",
+    "pymupdf.*",
+    "sentence_transformers.*",
+    "langgraph.*",
+    "langchain.*",
+    "langchain_community.*",
+    "fastmcp.*",
+    "streamlit.*",
+    "PIL.*",
+    "psutil",
+    "einops.*",
+    "timm.*",
+    "torchvision.*",
+    "torch.*",
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "gridsight.ingestion.extractor"
+disallow_untyped_calls = false
+
+# ---------------------------------------------------------------------------
+# Pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: tests requiring Docker services (PostgreSQL, Qdrant, MinIO, MLflow)",
+    "unit: fast isolated tests",
+    "security: security and injection tests",
+    "smoke: end-to-end scenario tests",
+    "mlflow: tests requiring the MLflow tracking server",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]

@@ -1,0 +1,22 @@
+# Weekly update PRs for dependencies (CI runs tests, the security scan and, for model packages,
+# `gridsight evaluate --check-targets` must be run before merging).
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Held below 5.x on purpose (pyproject.toml): upgrade only with a full re-index.
+      - dependency-name: transformers
+        update-types: ["version-update:semver-major"]
+      - dependency-name: sentence-transformers
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

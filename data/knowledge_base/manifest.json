@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "description": "GridSight knowledge base catalogue. Fill the null fields from each PDF's own title page before ingesting; 'sha256' is recorded by ingestion (document_revisions.file_hash_sha256).",
+  "source_dir": "source_pdfs",
+  "processed_dir": "processed",
+  "documents": [
+    {
+      "document_id": "IEA-PVPS-EL-2018",
+      "filename": "iea_el_imaging_2018.pdf",
+      "revision": "1.0",
+      "title": null,
+      "publisher": null,
+      "publication_year": null,
+      "document_type": null,
+      "topic": null,
+      "language": null,
+      "source_url": null,
+      "sha256": null,
+      "status": "pending"
+    },
+    {
+      "document_id": "IEA-PVPS-FAILURE-FS-2025",
+      "filename": "iea_pv_failure_fact_sheets_2025.pdf",
+      "revision": "1.0",
+      "title": null,
+      "publisher": null,
+      "publication_year": null,
+      "document_type": null,
+      "topic": null,
+      "language": null,
+      "source_url": null,
+      "sha256": null,
+      "status": "pending"
+    },
+    {
+      "document_id": "PVPA-EL-FIELD-GUIDE-2026",
+      "filename": "pvpa_el_field_guide_2026.pdf",
+      "revision": "1.0",
+      "title": null,
+      "publisher": null,
+      "publication_year": null,
+      "document_type": null,
+      "topic": null,
+      "language": null,
+      "source_url": null,
+      "sha256": null,
+      "status": "pending"
+    },
+    {
+      "document_id": "IEA-PVPS-OM-2022",
+      "filename": "iea_pv_om_guidelines_2022.pdf",
+      "revision": "1.0",
+      "title": null,
+      "publisher": null,
+      "publication_year": null,
+      "document_type": null,
+      "topic": null,
+      "language": null,
+      "source_url": null,
+      "sha256": null,
+      "status": "pending"
+    }
+  ]
+}
