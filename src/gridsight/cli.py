@@ -1,6 +1,9 @@
 """GridSight administration CLI.
 
     uv run gridsight set-password tech-01            # prompts for the password
+    uv run gridsight add-equipment INV-01 --name "Inverter 1" --model "..." --site "..."
+    uv run gridsight grant tech-01 INV-01 --permissions read ticket_create
+    uv run gridsight revoke tech-01 INV-01
     uv run gridsight ingest iea_el_imaging_2018.pdf --document-id IEA-PVPS-EL-2018 --revision 1.0 \\
         --title "..." --publisher "IEA PVPS" --publication-year 2018 --document-type report \\
         --topic "electroluminescence imaging"  # bare names resolve in data/knowledge_base/source_pdfs
@@ -41,6 +44,32 @@ def _cmd_set_password(args: argparse.Namespace) -> int:
         print(f"Password updated for {args.username}.")
         return 0
     print("Password not changed.", file=sys.stderr)
+    return 1
+
+
+def _cmd_add_equipment(args: argparse.Namespace) -> int:
+    from gridsight.security.auth import AuthService
+
+    eq_id = AuthService().register_equipment(args.equipment_id, args.name, args.model, args.site)
+    print(f"Equipment {eq_id} registered.")
+    return 0
+
+
+def _cmd_grant(args: argparse.Namespace) -> int:
+    from gridsight.security.auth import AuthService
+
+    eq_id = AuthService().grant_equipment(args.username, args.equipment_id, args.permissions)
+    print(f"{args.username} now has {', '.join(sorted(set(args.permissions)))} on {eq_id}.")
+    return 0
+
+
+def _cmd_revoke(args: argparse.Namespace) -> int:
+    from gridsight.security.auth import AuthService
+
+    if AuthService().revoke_equipment(args.username, args.equipment_id):
+        print(f"Access of {args.username} to {args.equipment_id.strip().upper()} revoked.")
+        return 0
+    print(f"{args.username} had no access to {args.equipment_id.strip().upper()}.", file=sys.stderr)
     return 1
 
 
@@ -192,6 +221,29 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("set-password", help="Set a user's password (scrypt)")
     p.add_argument("username")
     p.set_defaults(func=_cmd_set_password)
+
+    p = sub.add_parser("add-equipment", help="Register (or update) a piece of PV equipment")
+    p.add_argument("equipment_id")
+    p.add_argument("--name", required=True)
+    p.add_argument("--model", required=True)
+    p.add_argument("--site", required=True)
+    p.set_defaults(func=_cmd_add_equipment)
+
+    p = sub.add_parser("grant", help="Give a user permissions on one equipment")
+    p.add_argument("username")
+    p.add_argument("equipment_id")
+    p.add_argument(
+        "--permissions",
+        nargs="+",
+        default=["read"],
+        help="read and/or ticket_create (default: read)",
+    )
+    p.set_defaults(func=_cmd_grant)
+
+    p = sub.add_parser("revoke", help="Remove a user's access to one equipment")
+    p.add_argument("username")
+    p.add_argument("equipment_id")
+    p.set_defaults(func=_cmd_revoke)
 
     p = sub.add_parser("ingest", help="Ingest a PDF as a new document revision")
     p.add_argument("pdf")
