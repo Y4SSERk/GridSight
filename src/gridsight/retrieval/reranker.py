@@ -120,13 +120,18 @@ class SentenceTransformerRerankerService:
         pairs: list[Any] = [(query, cand.content_text) for cand in candidates]
         model = self.model
         # Scored a few pairs at a time (same scores): on CPU the whole list can take tens of
-        # seconds, and a stopped request must not wait for all of it.
-        raw_scores: list[float] = []
-        for start in range(0, len(pairs), _RERANK_CHUNK):
+        # seconds, and a stopped request must not wait for all of it. Pairs of similar length
+        # go in the same call: each call is padded to its longest pair, and padding is masked
+        # out of the scores, so grouping by length only removes wasted compute.
+        order = sorted(range(len(pairs)), key=lambda i: len(candidates[i].content_text))
+        raw_scores: list[float] = [0.0] * len(pairs)
+        for start in range(0, len(order), _RERANK_CHUNK):
             raise_if_cancelled()
+            batch = order[start : start + _RERANK_CHUNK]
             with model_slot():
-                chunk: Any = model.predict(pairs[start : start + _RERANK_CHUNK])
-            raw_scores.extend(float(s) for s in chunk)
+                chunk: Any = model.predict([pairs[i] for i in batch])
+            for i, score in zip(batch, chunk, strict=True):
+                raw_scores[i] = float(score)
 
         scored: list[tuple[float, RetrievedElement]] = []
         for idx, cand in enumerate(candidates):

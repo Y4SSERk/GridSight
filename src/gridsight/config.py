@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     # Maximum answer length (tokens). On CPU every token costs ~0.25 s, but the longest good
     # answers of the evaluation need ~300 tokens: lowering this cuts them.
     ollama_num_predict: int = 384
+    # CPU threads Ollama generates with; 0 leaves the choice to Ollama. Set it to the number of
+    # physical cores (performance cores on a hybrid CPU): Ollama's own guess can be far slower,
+    # and the thread count changes only the speed, never the answer.
+    ollama_num_thread: int = Field(default=0, ge=0)
 
     # --- Models (override to trade quality for RAM/latency; compare with `evaluate`) ---
     text_embedding_model: str = "BAAI/bge-m3"

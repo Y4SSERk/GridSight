@@ -96,12 +96,14 @@ class OllamaModelClient:
         keep_alive: str = "30m",
         num_ctx: int = 2048,
         num_predict: int = 384,
+        num_thread: int = 0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.keep_alive = keep_alive
         self.num_ctx = num_ctx
         self.num_predict = num_predict
+        self.num_thread = num_thread
         self.connect_timeout = connect_timeout
         self.generate_timeout = generate_timeout
         # Fail fast: verify Ollama is reachable and the requested model is available.
@@ -158,7 +160,7 @@ class OllamaModelClient:
             "model": self.model,
             "messages": [],
             "keep_alive": self.keep_alive,
-            "options": {"num_ctx": self.num_ctx},
+            "options": {"num_ctx": self.num_ctx, **self._thread_option()},
         }
         req = urllib.request.Request(
             f"{self.base_url}/api/chat",
@@ -199,6 +201,7 @@ class OllamaModelClient:
                 "num_ctx": num_ctx,
                 "num_predict": self.num_predict,
                 "temperature": 0.2,
+                **self._thread_option(),
                 **({"stop": stop} if stop else {}),
             },
         }
@@ -226,6 +229,12 @@ class OllamaModelClient:
             raise RuntimeError(f"Ollama generation failed at {url}: {e}") from e
         self._log_usage(result, num_ctx)
         return _THINK_BLOCK.sub("", content).strip()
+
+    def _thread_option(self) -> dict[str, int]:
+        """Ollama's `num_thread` option, when configured."""
+        # Sent identically in every call, warm-up included: Ollama reloads the model when its
+        # runner options change.
+        return {"num_thread": self.num_thread} if self.num_thread > 0 else {}
 
     def context_for(self, messages: list[dict[str, str]]) -> int:
         """Smallest context window (configured size, doubled as needed) that fits the call.
@@ -304,4 +313,5 @@ def get_model_client(settings: Settings | None = None) -> ModelClient:
         keep_alive=cfg.ollama_keep_alive,
         num_ctx=cfg.ollama_num_ctx,
         num_predict=cfg.ollama_num_predict,
+        num_thread=cfg.ollama_num_thread,
     )
