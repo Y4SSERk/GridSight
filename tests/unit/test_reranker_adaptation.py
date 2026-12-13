@@ -150,6 +150,15 @@ def test_promotion_needs_a_clear_top5_gain_without_mrr_regression() -> None:
     assert promotion_decision(m(0.567, 0.536), m(0.650, 0.500))[0] is False  # MRR regression
 
 
+def test_promotion_is_refused_when_searches_failed() -> None:
+    from gridsight.experiment.reranker_adaptation import promotion_decision
+
+    pretrained = SimpleNamespace(ndcg_at_5=0.40, mrr_at_10=0.40, failed_queries=3)
+    finetuned = SimpleNamespace(ndcg_at_5=0.70, mrr_at_10=0.70, failed_queries=0)
+    promoted, decision = promotion_decision(pretrained, finetuned)
+    assert promoted is False and "failed searches (pretrained 3, fine-tuned 0)" in decision
+
+
 def test_reference_regression_blocks_promotion(adaptation_env: tuple[Any, Path]) -> None:
     settings, final_dir = adaptation_env
     with (

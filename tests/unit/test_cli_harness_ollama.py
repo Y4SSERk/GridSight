@@ -41,6 +41,108 @@ def test_cli_set_password_confirms_and_rejects_mismatch() -> None:
     auth.set_password.assert_not_called()
 
 
+def test_cli_equipment_admin_dispatch(capsys: pytest.CaptureFixture[str]) -> None:
+    auth = MagicMock()
+    auth.register_equipment.return_value = "INV-01"
+    auth.grant_equipment.return_value = "INV-01"
+    with patch("gridsight.security.auth.AuthService", return_value=auth):
+        argv = ["add-equipment", "inv-01", "--name", "Inv 1", "--model", "M", "--site", "S"]
+        assert cli_main(argv) == 0
+        auth.register_equipment.assert_called_once_with("inv-01", "Inv 1", "M", "S")
+
+        assert cli_main(["grant", "tech-01", "inv-01"]) == 0
+        auth.grant_equipment.assert_called_with("tech-01", "inv-01", ["read"])
+        argv = ["grant", "tech-01", "inv-01", "--permissions", "read", "ticket_create"]
+        assert cli_main(argv) == 0
+        auth.grant_equipment.assert_called_with("tech-01", "inv-01", ["read", "ticket_create"])
+
+        auth.revoke_equipment.return_value = False
+        assert cli_main(["revoke", "tech-01", "inv-01"]) == 1
+    assert "INV-01" in capsys.readouterr().out
+
+
+def test_grant_rejects_unknown_permission_and_bad_id() -> None:
+    from gridsight.security.auth import AuthService
+
+    service = AuthService(settings=MagicMock(), engine=MagicMock())
+    with pytest.raises(ValueError, match="allowed: read, ticket_create"):
+        service.grant_equipment("tech-01", "INV-01", ["write"])
+    with pytest.raises(ValueError, match="1-100"):
+        service.grant_equipment("tech-01", "   ", ["read"])
+    with pytest.raises(ValueError, match="No permission given"):
+        service.grant_equipment("tech-01", "INV-01", [])
+    with pytest.raises(ValueError, match=r"Unknown permission\(s\) write; allowed"):
+        service.grant_equipment("tech-01", "INV-01", ["read", "write"])
+    service.engine.begin.assert_not_called()  # rejected before touching the database
+
+
+def _kb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A knowledge base with two manifest entries; only the first PDF is present."""
+    (tmp_path / "source_pdfs").mkdir()
+    (tmp_path / "source_pdfs" / "a.pdf").write_bytes(b"%PDF-1.4 a")
+    manifest = {
+        "source_dir": "source_pdfs",
+        "documents": [
+            {"document_id": "DOC-A", "filename": "a.pdf", "revision": "1"},
+            {"document_id": "DOC-B", "filename": "b.pdf", "revision": "1"},
+        ],
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setenv("KNOWLEDGE_BASE_DIR", str(tmp_path))
+    return tmp_path / "manifest.json"
+
+
+def test_ingest_kb_rejects_unknown_only_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _kb(tmp_path, monkeypatch)
+    pipeline = MagicMock()
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        assert cli_main(["ingest-kb", "--only", "DOC-A", "DOC-TYPO"]) == 2
+    assert "DOC-TYPO" in capsys.readouterr().err
+    pipeline.ingest.assert_not_called()  # nothing is ingested on a typo
+
+
+def test_ingest_kb_saves_missing_status_even_when_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest_path = _kb(tmp_path, monkeypatch)
+    pipeline = MagicMock()
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        # Only the missing document is processed: no later ingestion writes the manifest.
+        assert cli_main(["ingest-kb", "--only", "DOC-B"]) == 1
+    saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert {d["document_id"]: d.get("status") for d in saved["documents"]} == {
+        "DOC-A": None,
+        "DOC-B": "missing",
+    }
+    pipeline.ingest.assert_not_called()
+
+
+def test_ingest_kb_continues_after_a_failing_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest_path = _kb(tmp_path, monkeypatch)
+    (tmp_path / "source_pdfs" / "b.pdf").write_bytes(b"%PDF-1.4 b")
+    saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for d in saved["documents"]:
+        d["sha256"] = "stale"  # hashes from an earlier, successful run
+    manifest_path.write_text(json.dumps(saved), encoding="utf-8")
+
+    pipeline = MagicMock()
+    ok = MagicMock(status="active")
+    ok.model_dump_json.return_value = "{}"
+    pipeline.ingest.side_effect = [RuntimeError("corrupt PDF"), ok]
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        assert cli_main(["ingest-kb"]) == 1
+    assert pipeline.ingest.call_count == 2  # DOC-B is still ingested after DOC-A fails
+    assert "corrupt PDF" in capsys.readouterr().err
+    docs = {d["document_id"]: d for d in json.loads(manifest_path.read_text("utf-8"))["documents"]}
+    assert docs["DOC-A"]["status"] == "failed" and "sha256" not in docs["DOC-A"]
+    assert docs["DOC-B"]["status"] == "active" and docs["DOC-B"]["sha256"] != "stale"
+    assert not (tmp_path / "manifest.json.tmp").exists()  # saved by an atomic swap
+
+
 def test_cli_ingest_passes_arguments_and_reports_status(capsys: pytest.CaptureFixture[str]) -> None:
     pipeline = MagicMock()
     pipeline.ingest.return_value = IngestionResult(

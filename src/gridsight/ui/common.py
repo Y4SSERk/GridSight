@@ -183,8 +183,10 @@ def _refresh_health(api_client: ApiClient, mlflow_uri: str, key: str) -> None:
             _health_refreshing.discard(key)
 
 
+# `token` is only a cache key: it keeps each user's cached data apart. It must not be
+# renamed `_token`, because Streamlit does not hash arguments starting with `_`.
 @st.cache_data(ttl=30, show_spinner=False)
-def cached_platform_status(_api: ApiClient, token: str | None) -> dict[str, Any]:
+def cached_platform_status(_api: ApiClient, token: str | None) -> dict[str, Any]:  # noqa: ARG001
     """Readable documents and vector counts, per session token, refreshed every 30 s."""
     return _api.platform_status()
 
@@ -342,8 +344,15 @@ def load_visual_asset_bytes(
     return data, None
 
 
+# `token` is only a cache key: it keeps each user's cached data apart. It must not be
+# renamed `_token`, because Streamlit does not hash arguments starting with `_`.
 @st.cache_data(ttl=300, show_spinner=False, max_entries=64)
-def _cached_asset(_api: ApiClient, token: str | None, document_id: str, element_id: str) -> bytes:
+def _cached_asset(
+    _api: ApiClient,
+    token: str | None,  # noqa: ARG001
+    document_id: str,
+    element_id: str,
+) -> bytes:
     """Figure bytes per session token (so per user's access), kept 5 min; errors are not cached."""
     return _api.asset_image(document_id, element_id)
 

@@ -364,8 +364,10 @@ def _open_document(document_id: str, title: str, revision: str) -> None:
     st.session_state["_open_document"] = (document_id, title, revision)
 
 
+# `token` and `revision` are only cache keys (per user, per revision). They must not get a
+# leading `_`, because Streamlit does not hash such arguments.
 @st.cache_data(ttl=300, show_spinner=False, max_entries=4)
-def _cached_pdf(_api: Any, token: str | None, document_id: str, revision: str) -> bytes:
+def _cached_pdf(_api: Any, token: str | None, document_id: str, revision: str) -> bytes:  # noqa: ARG001
     """PDF bytes per session token (so per user's access) and revision, kept 5 min."""
     data: bytes = _api.document_pdf(document_id)
     return data

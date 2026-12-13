@@ -35,3 +35,37 @@ def test_get_model_client_returns_ollama_for_configured_model(
     client = get_model_client(settings)
     assert isinstance(client, OllamaModelClient)
     assert (client.base_url, client.model) == ("http://ollama:11434", "llama3.2:3b")
+
+
+def _captured_options(monkeypatch: pytest.MonkeyPatch, client: OllamaModelClient) -> dict:
+    """Run one generate() against a fake Ollama and return the options it sent."""
+    import io
+    import json
+    import urllib.request
+
+    sent: dict = {}
+
+    def fake_urlopen(req, timeout=None):  # type: ignore[no-untyped-def]
+        sent.update(json.loads(req.data))
+        return io.BytesIO(json.dumps({"message": {"content": "ok"}}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert client.generate([{"role": "user", "content": "q"}]) == "ok"
+    return sent["options"]
+
+
+def test_num_thread_is_sent_only_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(OllamaModelClient, "_verify_connectivity", lambda self: None)
+    assert "num_thread" not in _captured_options(monkeypatch, OllamaModelClient())
+    options = _captured_options(monkeypatch, OllamaModelClient(num_thread=6))
+    assert options["num_thread"] == 6
+
+
+def test_get_model_client_passes_num_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(OllamaModelClient, "_verify_connectivity", lambda self: None)
+    settings = MagicMock(ollama_base_url="http://ollama:11434", ollama_num_thread=8)
+    client = get_model_client(settings)
+    assert isinstance(client, OllamaModelClient)
+    assert client.num_thread == 8

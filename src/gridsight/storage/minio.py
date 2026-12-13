@@ -9,6 +9,7 @@ from pathlib import Path
 import urllib3
 from minio import Minio
 from minio.deleteobjects import DeleteObject
+from minio.error import S3Error
 
 from gridsight.config import Settings, get_settings
 
@@ -90,13 +91,19 @@ class MinIOStorageAdapter:
         return object_name
 
     def object_exists(self, object_name: str, bucket_name: str | None = None) -> bool:
-        """Check if an object exists in MinIO."""
+        """Check if an object exists in MinIO.
+
+        Only "not found" answers mean False. Any other failure (MinIO down, bad credentials)
+        raises: reporting it as a missing object would hide the real cause.
+        """
         bucket = bucket_name or self.BUCKET_DOCUMENTS
         try:
             self.client.stat_object(bucket_name=bucket, object_name=object_name)
             return True
-        except Exception:
-            return False
+        except S3Error as exc:
+            if exc.code in {"NoSuchKey", "NoSuchBucket", "NoSuchObject"}:
+                return False
+            raise
 
     def get_presigned_url(
         self,

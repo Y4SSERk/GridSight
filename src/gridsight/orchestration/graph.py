@@ -281,7 +281,8 @@ class WorkflowOrchestrator:
         self._stage("Working out what you are asking")
         return {"intent": classify_intent(state.get("query", ""), bool(state.get("images")))}
 
-    def _clarify_node(self, state: AssistantState) -> dict[str, Any]:
+    # LangGraph's node protocol requires the parameter to be named `state`.
+    def _clarify_node(self, state: AssistantState) -> dict[str, Any]:  # noqa: ARG002
         return {"final_response": CLARIFY_MESSAGE, "retrieved_evidence": []}
 
     def _retrieval_node(self, state: AssistantState) -> dict[str, Any]:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from functools import cached_property
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     # Maximum answer length (tokens). On CPU every token costs ~0.25 s, but the longest good
     # answers of the evaluation need ~300 tokens: lowering this cuts them.
     ollama_num_predict: int = 384
+    # CPU threads Ollama generates with; 0 leaves the choice to Ollama. Set it to the number of
+    # physical cores (performance cores on a hybrid CPU): Ollama's own guess can be far slower,
+    # and the thread count changes only the speed, never the answer.
+    ollama_num_thread: int = Field(default=0, ge=0)
 
     # --- Models (override to trade quality for RAM/latency; compare with `evaluate`) ---
     text_embedding_model: str = "BAAI/bge-m3"
@@ -94,6 +98,12 @@ class Settings(BaseSettings):
     metrics_token: str = Field(default="", repr=False)
     # Queries processed concurrently per API process; more are rejected with 503.
     max_concurrent_queries: int = 4
+    # Questions one user may ask per minute (429 beyond); 0 disables the per-user limit.
+    query_rate_limit_per_minute: int = Field(default=20, ge=0)
+    # MCP stdio clients: the session token the server acts with (from POST /auth/login). Kept
+    # in the server's environment so it never travels through tool arguments, i.e. through the
+    # model's context and the MCP client's logs.
+    mcp_session_token: str = Field(default="", repr=False)
     login_max_failures: int = 5
     login_lockout_minutes: int = 15
 
@@ -110,6 +120,14 @@ class Settings(BaseSettings):
     max_model_calls: int = 6
     # Wall-clock deadline; measured ~80 s per model call on CPU (llama3.2:3b).
     query_timeout_seconds: int = 240
+
+    @field_validator("ollama_base_url")
+    @classmethod
+    def _http_url_only(cls, value: str) -> str:
+        """Ollama is called with urllib, which would also open file:// and ftp:// URLs."""
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("must be an http:// or https:// URL")
+        return value
 
     @model_validator(mode="after")
     def _reject_weak_secrets(self) -> Settings:

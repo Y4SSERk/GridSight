@@ -32,7 +32,18 @@ MAX_MRR10_LOSS = 0.01
 
 
 def promotion_decision(pretrained: Any, finetuned: Any) -> tuple[bool, str]:
-    """Promote only a clear top-5 ranking gain that does not degrade MRR@10."""
+    """Promote only a clear top-5 ranking gain that does not degrade MRR@10.
+
+    Never on a run where searches failed: the two conditions would then be compared on
+    different queries, and an outage could pass for a ranking difference.
+    """
+    failed = {
+        name: getattr(result, "failed_queries", 0)
+        for name, result in (("pretrained", pretrained), ("fine-tuned", finetuned))
+    }
+    if any(failed.values()):
+        counts = ", ".join(f"{name} {n}" for name, n in failed.items())
+        return False, f"failed searches ({counts}): fix the retrieval backend and re-run: discarded"
     gain = finetuned.ndcg_at_5 - pretrained.ndcg_at_5
     mrr_delta = finetuned.mrr_at_10 - pretrained.mrr_at_10
     promoted = gain >= MIN_NDCG5_GAIN and mrr_delta >= -MAX_MRR10_LOSS

@@ -42,7 +42,7 @@ def build_database_url(
 def build_mlflow_cmd(
     backend_uri: str,
     artifacts_dest: str,
-    host: str = "0.0.0.0",
+    host: str = "0.0.0.0",  # noqa: S104 - inside the container; published on 127.0.0.1
     port: str = "5000",
     workers: str = "1",
 ) -> list[str]:
@@ -76,7 +76,7 @@ def sanitize_cmd(cmd: list[str]) -> list[str]:
                 parsed = make_url(uri_str)
                 masked_uri = parsed.render_as_string(hide_password=True)
                 sanitized.extend([arg, masked_uri])
-            except Exception:
+            except Exception:  # noqa: BLE001 - unparsable: hide the whole URI
                 sanitized.extend([arg, "***"])
             i += 2
         else:
@@ -207,7 +207,7 @@ def start_mlflow_server() -> None:
     print(f"[MLflow Init] Executing: {' '.join(sanitized_cmd)}", flush=True)
     sys.stdout.flush()
     sys.stderr.flush()
-    os.execvp("mlflow", cmd)
+    os.execvp("mlflow", cmd)  # noqa: S606, S607 - fixed program, argument list (no shell)
 
 
 if __name__ == "__main__":

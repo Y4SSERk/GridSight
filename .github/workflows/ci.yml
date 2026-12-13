@@ -56,9 +56,9 @@ jobs:
       - name: Start MinIO-compatible object storage
         run: |
           docker run -d --name minio -p 9000:9000 \
-            -e MINIO_ROOT_USER=$MINIO_ACCESS_KEY -e MINIO_ROOT_PASSWORD=$MINIO_SECRET_KEY \
+            -e MINIO_ROOT_USER="$MINIO_ACCESS_KEY" -e MINIO_ROOT_PASSWORD="$MINIO_SECRET_KEY" \
             docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z server /data
-          for i in $(seq 1 30); do curl -sf http://localhost:9000/minio/health/ready && break; sleep 2; done
+          for _ in $(seq 1 30); do curl -sf http://localhost:9000/minio/health/ready && break; sleep 2; done
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.14"
@@ -79,15 +79,36 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 \
             git /repo --config /repo/.gitleaks.toml --no-banner --redact
+      - name: Dockerfile misconfiguration scan (trivy, HIGH/CRITICAL fail the job)
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" aquasec/trivy:0.69.0 config \
+            --exit-code 1 --severity HIGH,CRITICAL /repo
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.14"
+      - name: Static security analysis (bandit, every severity)
+        # Any finding fails the job. Reviewed false positives are marked `# nosec <rule>` (and
+        # `# noqa: S<rule>` for ruff), with the reason on the line above.
+        # Python 3.14 is pinned: an older parser cannot read 3.14 syntax (e.g. `except A, B:`)
+        # and bandit would silently skip those files, so the job also fails on any skipped file.
+        # `shell: bash` runs with `-o pipefail`, so a bandit finding fails the step even
+        # though its output goes through `tee` (the default shell has no pipefail).
+        shell: bash
+        run: |
+          uvx --python 3.14 bandit==1.9.4 -r src | tee bandit.txt
+          grep -q "Files skipped (0)" bandit.txt
       - name: Dependency vulnerability scan (pip-audit)
         # Accepted advisories: transformers 4.x / sentence-transformers 3.x are held below 5.x
         # on purpose (pyproject.toml: 5.x changes Jina CLIP v2's image vectors and breaks the
         # index). They concern loading untrusted models; GridSight loads only fixed models at
         # pinned commits (config.py *_revision). Any NEW advisory fails this job. Re-check this
         # list when upgrading to transformers 5 (with a full re-index and `gridsight evaluate`).
+        #
+        # orjson 3.13.0 (PYSEC-2026-4403..4406: memory-safety bugs in dumps/loads, and key-hash
+        # collisions in loads) has no fixed release yet. GridSight never calls orjson: it is only
+        # imported by langsmith (tracing, not enabled) and langgraph-sdk (remote client, unused);
+        # 0 calls measured while the API, workflow and citation tests ran (2026-12-13). Remove these
+        # four once a fixed orjson is out (Dependabot opens the update).
         run: |
           uv export --frozen --no-hashes --all-extras --no-emit-project -o requirements.txt
           sed -i 's/+cpu//' requirements.txt
@@ -98,4 +119,8 @@ jobs:
             --ignore-vuln PYSEC-2026-2289 \
             --ignore-vuln PYSEC-2026-2290 \
             --ignore-vuln PYSEC-2026-3929 \
-            --ignore-vuln PYSEC-2026-4174
+            --ignore-vuln PYSEC-2026-4174 \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406

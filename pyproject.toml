@@ -97,10 +97,27 @@ select = [
     "SIM",  # flake8-simplify
     "TCH",  # flake8-type-checking
     "RUF",  # ruff-specific
+    "S",    # flake8-bandit (security; same checks as the bandit CI job, while editing)
+    "BLE",  # blind except
+    "ARG",  # unused arguments
+    "C90",  # mccabe complexity
+    "DTZ",  # timezone-naive datetimes
+    "PIE",  # misc. lints
+    "PTH",  # pathlib over os.path / open()
 ]
 ignore = [
     "E501",   # line too long (formatter handles this)
 ]
+
+[tool.ruff.lint.mccabe]
+# The most complex function today scores 15: this stops complexity from growing further.
+max-complexity = 15
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert, use fake secrets, and take fixture / mock arguments they do not read.
+"tests/**" = ["S", "ARG", "BLE"]
+# UI preview with a mocked API (development only).
+".claude/**" = ["S", "ARG"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["gridsight"]

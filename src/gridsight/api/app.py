@@ -48,6 +48,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger("gridsight.api")
 
 _RETRY_AFTER = {"Retry-After": "10"}
+# Client-supplied request IDs are logged and echoed back: accept only short, plain tokens so
+# that a caller cannot inject forged log lines or oversized values.
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# Interactive API docs load their assets from a CDN; every other response forbids all content.
+_DOCS_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc"})
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+_HSTS = "max-age=31536000; includeSubDomains"
 MAX_IMAGES = 3
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp"}
@@ -62,6 +75,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Admission control: queries beyond this many in flight are shed with 503 instead of
     # queueing in the worker pool (which would also starve /health).
     app.state.query_slots = asyncio.Semaphore(app.state.services.settings.max_concurrent_queries)
+    app.state.query_limiter = QueryRateLimiter(
+        app.state.services.settings.query_rate_limit_per_minute
+    )
     # Load the models in the background: the API (and /health) answers right away.
     threading.Thread(
         target=warm_up_models, args=(app.state.services,), name="model-warm-up", daemon=True
@@ -77,13 +93,15 @@ _bearer = HTTPBearer(auto_error=False)
 async def request_context(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]
 ) -> Response:
-    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+    supplied = request.headers.get("x-request-id", "")
+    request_id = supplied if _REQUEST_ID.fullmatch(supplied) else uuid.uuid4().hex[:16]
     start = time.perf_counter()
     status = 500
     try:
         response = await call_next(request)
         status = response.status_code
         response.headers["x-request-id"] = request_id
+        _add_security_headers(request, response)
         return response
     finally:
         elapsed = time.perf_counter() - start
@@ -100,6 +118,48 @@ async def request_context(
                 "duration_ms": round(elapsed * 1000, 1),
             },
         )
+
+
+def _add_security_headers(request: Request, response: Response) -> None:
+    """Browser hardening on every response; HSTS only once the request arrived over HTTPS."""
+    for name, value in _SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    if request.url.path not in _DOCS_PATHS:
+        response.headers.setdefault("Content-Security-Policy", _CSP)
+    # Responses may carry session tokens or private documents: never store them in shared
+    # caches. Endpoints that allow private caching (figures, PDFs) set their own header.
+    response.headers.setdefault("Cache-Control", "no-store")
+    # The scheme is https only when the TLS proxy says so (trusted via --forwarded-allow-ips).
+    if request.url.scheme == "https":
+        response.headers.setdefault("Strict-Transport-Security", _HSTS)
+
+
+class QueryRateLimiter:
+    """Per-user sliding window on queries (one API process; the API runs a single worker).
+
+    Admission control (MAX_CONCURRENT_QUERIES) protects the server; this stops one account
+    from taking every slot, minute after minute, away from its colleagues.
+    """
+
+    def __init__(self, per_minute: int, window_seconds: float = 60.0) -> None:
+        self.per_minute = per_minute
+        self.window = window_seconds
+        self._hits: dict[uuid.UUID, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def retry_after(self, user_id: uuid.UUID) -> int:
+        """Record a query; 0 when allowed, else the seconds to wait (nothing is recorded)."""
+        if self.per_minute <= 0:
+            return 0
+        now = time.monotonic()
+        with self._lock:
+            hits = [t for t in self._hits.get(user_id, []) if now - t < self.window]
+            if len(hits) >= self.per_minute:
+                self._hits[user_id] = hits
+                return max(1, int(self.window - (now - hits[0])) + 1)
+            hits.append(now)
+            self._hits[user_id] = hits
+            return 0
 
 
 # ------------------------------------------------------------------------------ dependencies
@@ -260,7 +320,7 @@ def health(
         try:
             probe()
             checks[name] = True
-        except Exception:
+        except Exception:  # noqa: BLE001 - any failure of a probe means "unhealthy"
             checks[name] = False
     if checks["postgres"]:
         mismatched = _index_model_mismatches(svc)
@@ -376,7 +436,12 @@ async def query(
 ) -> QueryResponse:
     """Ask the assistant. Optional inspection photos (PNG/JPEG/WebP, <= 8 MB, max 3)."""
     image_bytes = await _read_query_inputs(question, images)
+    eq_id = equipment_id.strip().upper()
+    if eq_id and not user.can(eq_id, "read"):
+        raise HTTPException(403, f"No access to equipment {eq_id}")
+    # The quota is charged last, so that a refused question (403, 503) does not use it up.
     slots = _query_slots(request)
+    _check_rate_limit(request, user)
     try:
         async with slots:
             state = await run_in_threadpool(
@@ -417,52 +482,82 @@ async def query_stream(
         raise HTTPException(403, f"No access to equipment {eq_id}")
     slots = _query_slots(request)
     cancel = threading.Event()
+    # The quota is charged only once the question is accepted (not for a 503 or 409).
     if query_id:
         with _RUNNING_LOCK:
-            if query_id in _RUNNING:
+            running = _RUNNING.get(query_id)
+            # An entry whose run was stopped is stale: a stream that never started (client
+            # gone before the first read) cannot clean up after itself.
+            if running is not None and not running[1].is_set():
                 raise HTTPException(409, "A query with this id is already running")
+            _check_rate_limit(request, user)
             _RUNNING[query_id] = (user.user_id, cancel)
+    else:
+        _check_rate_limit(request, user)
 
     async def events() -> AsyncIterator[str]:
-        # The slot is taken inside the generator so it is always released, even if the
-        # client disconnects; a request racing past the check above waits for a slot.
-        await slots.acquire()
+        # The outer `finally` frees the query id however the stream ends, including a client
+        # that disconnects while still waiting for a slot (the wait is then cancelled).
         try:
-            stream = ask_streaming(
-                svc, user, question, equipment_id, image_bytes, document_ids or None, cancel
-            )
-            async for kind, payload in iterate_in_threadpool(stream):
-                if kind == "stage":
-                    yield _ndjson({"type": "stage", "text": payload})
-                elif kind == "draft":
-                    yield _ndjson({"type": "draft"})
-                elif kind == "token":
-                    yield _ndjson({"type": "token", "text": payload})
-                elif payload.get("cancelled"):
-                    yield _ndjson({"type": "cancelled"})
-                else:
-                    try:
-                        _raise_for_service_state(payload)
-                    except HTTPException as exc:
-                        yield _ndjson(
-                            {"type": "error", "status": exc.status_code, "detail": exc.detail}
-                        )
-                    else:
-                        final = _query_response(payload).model_dump(mode="json")
-                        yield _ndjson({"type": "final", **final})
-        except AuthError as exc:
-            yield _ndjson({"type": "error", "status": 403, "detail": str(exc)})
-        except Exception:
-            logger.exception("Streaming query failed")
-            yield _ndjson({"type": "error", "status": 500, "detail": "Internal error"})
+            # The slot is taken inside the generator so it is always released, even if the
+            # client disconnects; a request racing past the check above waits for a slot.
+            await slots.acquire()
+            try:
+                answer = _answer_events(
+                    svc, user, question, equipment_id, image_bytes, document_ids, cancel
+                )
+                async for line in answer:
+                    yield line
+            finally:
+                slots.release()
         finally:
             cancel.set()  # a client that left early stops its run (no-op once it is done)
             if query_id:
                 with _RUNNING_LOCK:
-                    _RUNNING.pop(query_id, None)
-            slots.release()
+                    if _RUNNING.get(query_id, (None, None))[1] is cancel:
+                        _RUNNING.pop(query_id, None)
 
     return StreamingResponse(events(), media_type="application/x-ndjson")
+
+
+async def _answer_events(
+    svc: Services,
+    user: Principal,
+    question: str,
+    equipment_id: str,
+    image_bytes: list[bytes],
+    document_ids: list[str] | None,
+    cancel: threading.Event,
+) -> AsyncIterator[str]:
+    """The NDJSON events of one streamed answer (see `query_stream`)."""
+    try:
+        stream = ask_streaming(
+            svc, user, question, equipment_id, image_bytes, document_ids or None, cancel
+        )
+        async for kind, payload in iterate_in_threadpool(stream):
+            if kind == "stage":
+                yield _ndjson({"type": "stage", "text": payload})
+            elif kind == "draft":
+                yield _ndjson({"type": "draft"})
+            elif kind == "token":
+                yield _ndjson({"type": "token", "text": payload})
+            elif payload.get("cancelled"):
+                yield _ndjson({"type": "cancelled"})
+            else:
+                try:
+                    _raise_for_service_state(payload)
+                except HTTPException as exc:
+                    yield _ndjson(
+                        {"type": "error", "status": exc.status_code, "detail": exc.detail}
+                    )
+                else:
+                    final = _query_response(payload).model_dump(mode="json")
+                    yield _ndjson({"type": "final", **final})
+    except AuthError as exc:
+        yield _ndjson({"type": "error", "status": 403, "detail": str(exc)})
+    except Exception:
+        logger.exception("Streaming query failed")
+        yield _ndjson({"type": "error", "status": 500, "detail": "Internal error"})
 
 
 # Streamed queries that their client can still stop: query_id -> (owner, cancel event).
@@ -499,6 +594,16 @@ async def _read_query_inputs(question: str, images: list[UploadFile] | None) -> 
     if not question.strip() and not image_bytes:
         raise HTTPException(422, "Provide a question or at least one image")
     return image_bytes
+
+
+def _check_rate_limit(request: Request, user: Principal) -> None:
+    """Per-user query quota (QUERY_RATE_LIMIT_PER_MINUTE): 429 + Retry-After beyond it."""
+    limiter: QueryRateLimiter = request.app.state.query_limiter
+    wait = limiter.retry_after(user.user_id)
+    if wait:
+        raise HTTPException(
+            429, "Too many questions, wait before asking again", {"Retry-After": str(wait)}
+        )
 
 
 def _query_slots(request: Request) -> asyncio.Semaphore:

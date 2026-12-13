@@ -6,10 +6,13 @@ Exposes exactly 3 tools (AGENTS.md):
 3. create_ticket (requires a human approval token; atomic and idempotent)
 
 External MCP clients authenticate with a GridSight session token (from POST /auth/login);
-the caller identity is NEVER taken from a tool argument. In-process callers (API, workflow)
-use `MaintenanceMCPService` directly after authenticating the user themselves.
+the caller identity is NEVER taken from a tool argument. The token is read from the server's
+environment (MCP_SESSION_TOKEN, set in the MCP client's server configuration) and is not a
+tool argument at all: arguments pass through the model's context and the MCP client's logs,
+where a token could leak or be supplied by injected text. In-process callers (API, workflow) use `MaintenanceMCPService` directly after authenticating
+the user themselves.
 
-Run:  uv run python -m gridsight.mcp.server      (stdio transport)
+Run:  uv run gridsight mcp      (stdio transport)
 """
 
 from __future__ import annotations
@@ -232,31 +235,36 @@ def _services() -> tuple[MaintenanceMCPService, AuthService]:
     return _service, _auth
 
 
-def _authorize(session_token: str, equipment_id: str, permission: str) -> Principal:
-    _, auth = _services()
-    principal = auth.authenticate(session_token)
+def _authorize(equipment_id: str, permission: str) -> Principal:
+    service, auth = _services()
+    token = service.settings.mcp_session_token
+    if not token:
+        raise AuthError(
+            "MCP_SESSION_TOKEN is not set: put a session token from POST /auth/login in the "
+            "MCP server's environment."
+        )
+    principal = auth.authenticate(token)
     if not principal.can(equipment_id, permission):
         raise AuthError(f"Permission '{permission}' denied on {equipment_id}")
     return principal
 
 
 @mcp.tool()
-def get_equipment_history(session_token: str, equipment_id: str) -> list[dict[str, Any]]:
+def get_equipment_history(equipment_id: str) -> list[dict[str, Any]]:
     """Historical maintenance interventions for an equipment item in the caller's scope."""
-    _authorize(session_token, equipment_id, "read")
+    _authorize(equipment_id, "read")
     return _services()[0].get_equipment_history(equipment_id)
 
 
 @mcp.tool()
-def get_open_tickets(session_token: str, equipment_id: str) -> list[dict[str, Any]]:
+def get_open_tickets(equipment_id: str) -> list[dict[str, Any]]:
     """Open maintenance tickets currently registered for an equipment item."""
-    _authorize(session_token, equipment_id, "read")
+    _authorize(equipment_id, "read")
     return _services()[0].get_open_tickets(equipment_id)
 
 
 @mcp.tool()
 def create_ticket(
-    session_token: str,
     equipment_id: str,
     title: str,
     description: str,
@@ -264,7 +272,7 @@ def create_ticket(
     approval_id: str,
 ) -> dict[str, Any]:
     """Create a maintenance ticket. Requires the human approval token issued to this user."""
-    principal = _authorize(session_token, equipment_id, "ticket_create")
+    principal = _authorize(equipment_id, "ticket_create")
     return _services()[0].create_ticket(
         equipment_id=equipment_id,
         title=title,

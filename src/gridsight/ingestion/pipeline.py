@@ -27,6 +27,7 @@ from gridsight.domain.models import (
 from gridsight.ingestion.chunker import DocumentChunker
 from gridsight.ingestion.embedder import EmbeddingService, get_embedding_service
 from gridsight.ingestion.extractor import PDFExtractor
+from gridsight.ingestion.progress import report
 from gridsight.storage.minio import MinIOStorageAdapter
 from gridsight.storage.postgres import PostgresStorageAdapter
 from gridsight.storage.qdrant import QdrantStorageAdapter
@@ -36,10 +37,13 @@ logger = logging.getLogger(__name__)
 EMBED_BATCH_SIZE = 32
 
 
-def _batched_embed(fn: Any, items: list[Any], batch_size: int = EMBED_BATCH_SIZE) -> list[Any]:
+def _batched_embed(
+    fn: Any, items: list[Any], batch_size: int = EMBED_BATCH_SIZE, stage: str = "embedding"
+) -> list[Any]:
     out: list[Any] = []
     for i in range(0, len(items), batch_size):
         out.extend(fn(items[i : i + batch_size]))
+        report(stage, len(out), len(items))
     return out
 
 
@@ -154,10 +158,14 @@ class DocumentIngestionPipeline:
             visual_chunks = [c for c in chunks if c.element_type == ElementType.FIGURE]
 
             text_embeddings = _batched_embed(
-                self.embedder.embed_text, [c.content_text for c in text_chunks]
+                self.embedder.embed_text,
+                [c.content_text for c in text_chunks],
+                stage="embedding text chunks",
             )
             visual_embeddings = _batched_embed(
-                self.embedder.embed_image, [c.image_bytes or b"" for c in visual_chunks]
+                self.embedder.embed_image,
+                [c.image_bytes or b"" for c in visual_chunks],
+                stage="embedding figures",
             )
 
             text_points, text_rows = self._build_records(

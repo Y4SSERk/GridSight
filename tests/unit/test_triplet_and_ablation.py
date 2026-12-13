@@ -364,6 +364,52 @@ class TestAblationRunner:
         assert names == {"no_reranker", "pretrained_reranker"}
         assert "finetuned_reranker" in report.metadata["conditions_skipped"]
 
+    def test_failed_searches_are_reported_not_scored(self, tmp_path) -> None:
+        from gridsight.config import Settings
+        from gridsight.experiment.ablation import AblationRunner
+
+        dataset = TripletDataset(test=[_triplet("q1", "GOOD"), _triplet("q2", "GOOD")])
+        svc = MagicMock()
+        # q1 finds the positive first; q2's search fails (e.g. Qdrant down).
+        svc.search_hybrid.side_effect = [[_el("GOOD")], ConnectionError("qdrant down")] * 2
+        with (
+            patch("gridsight.storage.postgres.PostgresStorageAdapter"),
+            patch("gridsight.storage.qdrant.QdrantStorageAdapter"),
+            patch("gridsight.retrieval.service.RetrievalService", return_value=svc),
+        ):
+            report = AblationRunner(
+                settings=Settings(), checkpoint_path=str(tmp_path / "no-ckpt")
+            ).run(dataset)
+        r = {x.condition: x for x in report.results}["no_reranker"]
+        assert r.num_queries == 1 and r.failed_queries == 1
+        assert r.mrr_at_10 == 1.0  # the failure is not averaged in as a miss
+        assert "qdrant down" in r.per_query_details[1]["error"]
+        assert json.loads(report.to_json())["results"][0]["failed_queries"] == 1
+        # Scored on different queries than a clean run: no condition is declared best.
+        assert report.best_condition == ""
+        assert "no_reranker" in report.metadata["conditions_with_failed_searches"]
+
+    def test_all_failed_searches_give_no_best_condition(self, tmp_path) -> None:
+        from gridsight.config import Settings
+        from gridsight.experiment.ablation import AblationRunner
+
+        svc = MagicMock()
+        svc.search_hybrid.side_effect = ConnectionError("down")
+        with (
+            patch("gridsight.storage.postgres.PostgresStorageAdapter"),
+            patch("gridsight.storage.qdrant.QdrantStorageAdapter"),
+            patch("gridsight.retrieval.service.RetrievalService", return_value=svc),
+        ):
+            report = AblationRunner(
+                settings=Settings(), checkpoint_path=str(tmp_path / "no-ckpt")
+            ).run(TripletDataset(test=[_triplet("q1", "GOOD")]))
+        assert report.best_condition == ""
+        assert all(x.num_queries == 0 and x.failed_queries == 1 for x in report.results)
+        # Nothing scored: metrics are null in the report, not 0.0, and absent from scores().
+        row = json.loads(report.to_json())["results"][0]
+        assert row["mrr_at_10"] is None and row["ndcg_at_5"] is None
+        assert report.results[0].scores() == {}
+
     def test_report_serialization(self, tmp_path) -> None:
         parsed = json.loads(self._run(["GOOD"], tmp_path).to_json())
         assert len(parsed["results"]) == 2
