@@ -485,7 +485,10 @@ async def query_stream(
     # The quota is charged only once the question is accepted (not for a 503 or 409).
     if query_id:
         with _RUNNING_LOCK:
-            if query_id in _RUNNING:
+            running = _RUNNING.get(query_id)
+            # An entry whose run was stopped is stale: a stream that never started (client
+            # gone before the first read) cannot clean up after itself.
+            if running is not None and not running[1].is_set():
                 raise HTTPException(409, "A query with this id is already running")
             _check_rate_limit(request, user)
             _RUNNING[query_id] = (user.user_id, cancel)
@@ -493,45 +496,68 @@ async def query_stream(
         _check_rate_limit(request, user)
 
     async def events() -> AsyncIterator[str]:
-        # The slot is taken inside the generator so it is always released, even if the
-        # client disconnects; a request racing past the check above waits for a slot.
-        await slots.acquire()
+        # The outer `finally` frees the query id however the stream ends, including a client
+        # that disconnects while still waiting for a slot (the wait is then cancelled).
         try:
-            stream = ask_streaming(
-                svc, user, question, equipment_id, image_bytes, document_ids or None, cancel
-            )
-            async for kind, payload in iterate_in_threadpool(stream):
-                if kind == "stage":
-                    yield _ndjson({"type": "stage", "text": payload})
-                elif kind == "draft":
-                    yield _ndjson({"type": "draft"})
-                elif kind == "token":
-                    yield _ndjson({"type": "token", "text": payload})
-                elif payload.get("cancelled"):
-                    yield _ndjson({"type": "cancelled"})
-                else:
-                    try:
-                        _raise_for_service_state(payload)
-                    except HTTPException as exc:
-                        yield _ndjson(
-                            {"type": "error", "status": exc.status_code, "detail": exc.detail}
-                        )
-                    else:
-                        final = _query_response(payload).model_dump(mode="json")
-                        yield _ndjson({"type": "final", **final})
-        except AuthError as exc:
-            yield _ndjson({"type": "error", "status": 403, "detail": str(exc)})
-        except Exception:
-            logger.exception("Streaming query failed")
-            yield _ndjson({"type": "error", "status": 500, "detail": "Internal error"})
+            # The slot is taken inside the generator so it is always released, even if the
+            # client disconnects; a request racing past the check above waits for a slot.
+            await slots.acquire()
+            try:
+                answer = _answer_events(
+                    svc, user, question, equipment_id, image_bytes, document_ids, cancel
+                )
+                async for line in answer:
+                    yield line
+            finally:
+                slots.release()
         finally:
             cancel.set()  # a client that left early stops its run (no-op once it is done)
             if query_id:
                 with _RUNNING_LOCK:
-                    _RUNNING.pop(query_id, None)
-            slots.release()
+                    if _RUNNING.get(query_id, (None, None))[1] is cancel:
+                        _RUNNING.pop(query_id, None)
 
     return StreamingResponse(events(), media_type="application/x-ndjson")
+
+
+async def _answer_events(
+    svc: Services,
+    user: Principal,
+    question: str,
+    equipment_id: str,
+    image_bytes: list[bytes],
+    document_ids: list[str] | None,
+    cancel: threading.Event,
+) -> AsyncIterator[str]:
+    """The NDJSON events of one streamed answer (see `query_stream`)."""
+    try:
+        stream = ask_streaming(
+            svc, user, question, equipment_id, image_bytes, document_ids or None, cancel
+        )
+        async for kind, payload in iterate_in_threadpool(stream):
+            if kind == "stage":
+                yield _ndjson({"type": "stage", "text": payload})
+            elif kind == "draft":
+                yield _ndjson({"type": "draft"})
+            elif kind == "token":
+                yield _ndjson({"type": "token", "text": payload})
+            elif payload.get("cancelled"):
+                yield _ndjson({"type": "cancelled"})
+            else:
+                try:
+                    _raise_for_service_state(payload)
+                except HTTPException as exc:
+                    yield _ndjson(
+                        {"type": "error", "status": exc.status_code, "detail": exc.detail}
+                    )
+                else:
+                    final = _query_response(payload).model_dump(mode="json")
+                    yield _ndjson({"type": "final", **final})
+    except AuthError as exc:
+        yield _ndjson({"type": "error", "status": 403, "detail": str(exc)})
+    except Exception:
+        logger.exception("Streaming query failed")
+        yield _ndjson({"type": "error", "status": 500, "detail": "Internal error"})
 
 
 # Streamed queries that their client can still stop: query_id -> (owner, cancel event).

@@ -385,6 +385,9 @@ class TestAblationRunner:
         assert r.mrr_at_10 == 1.0  # the failure is not averaged in as a miss
         assert "qdrant down" in r.per_query_details[1]["error"]
         assert json.loads(report.to_json())["results"][0]["failed_queries"] == 1
+        # Scored on different queries than a clean run: no condition is declared best.
+        assert report.best_condition == ""
+        assert "no_reranker" in report.metadata["conditions_with_failed_searches"]
 
     def test_all_failed_searches_give_no_best_condition(self, tmp_path) -> None:
         from gridsight.config import Settings
@@ -402,6 +405,10 @@ class TestAblationRunner:
             ).run(TripletDataset(test=[_triplet("q1", "GOOD")]))
         assert report.best_condition == ""
         assert all(x.num_queries == 0 and x.failed_queries == 1 for x in report.results)
+        # Nothing scored: metrics are null in the report, not 0.0, and absent from scores().
+        row = json.loads(report.to_json())["results"][0]
+        assert row["mrr_at_10"] is None and row["ndcg_at_5"] is None
+        assert report.results[0].scores() == {}
 
     def test_report_serialization(self, tmp_path) -> None:
         parsed = json.loads(self._run(["GOOD"], tmp_path).to_json())

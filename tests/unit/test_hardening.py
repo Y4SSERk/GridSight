@@ -940,6 +940,7 @@ def test_api_rate_limits_questions_per_user(api_client) -> None:
 
 def test_refused_questions_do_not_use_the_quota(api_client) -> None:
     import asyncio
+    import threading
 
     from gridsight.api.app import _RUNNING, QueryRateLimiter, app
 
@@ -957,7 +958,7 @@ def test_refused_questions_do_not_use_the_quota(api_client) -> None:
     assert client.post("/query/stream", data=ask, headers=headers).status_code == 503
     app.state.query_slots = asyncio.Semaphore(1)
     # 409: a query with this id is already running.
-    _RUNNING["dup-query-0001"] = (uuid4(), MagicMock())
+    _RUNNING["dup-query-0001"] = (uuid4(), threading.Event())  # still running
     try:
         r = client.post(
             "/query/stream", data={**ask, "query_id": "dup-query-0001"}, headers=headers
@@ -970,6 +971,62 @@ def test_refused_questions_do_not_use_the_quota(api_client) -> None:
     assert client.post("/query", data=ask, headers=headers).status_code == 200
     assert client.post("/query", data=ask, headers=headers).status_code == 429
     assert orchestrator.run.call_count == 1
+
+
+def test_stream_waiting_for_a_slot_frees_its_query_id_when_dropped() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from gridsight.api.app import _RUNNING, QueryRateLimiter, query_stream
+
+    user = Principal(
+        user_id=UUID("a0000000-0000-0000-0000-000000000001"),
+        username="tech-01",
+        role="technician",
+        access_groups=["default"],
+    )
+
+    async def scenario() -> None:
+        slots = asyncio.Semaphore(1)
+        state = SimpleNamespace(query_slots=slots, query_limiter=QueryRateLimiter(per_minute=0))
+        request = SimpleNamespace(app=SimpleNamespace(state=state))
+        response = await query_stream(
+            request, user, MagicMock(), question="AL-01 ?", query_id="wait-query-0001"
+        )
+        assert "wait-query-0001" in _RUNNING
+        await slots.acquire()  # another query takes the last slot: this stream must wait
+        reading = asyncio.ensure_future(response.body_iterator.__anext__())
+        await asyncio.sleep(0.01)
+        reading.cancel()  # the client disconnects while the stream waits
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+        slots.release()
+
+    try:
+        asyncio.run(scenario())
+        assert "wait-query-0001" not in _RUNNING  # a retry with this id is not refused (409)
+    finally:
+        _RUNNING.pop("wait-query-0001", None)
+
+
+def test_stale_query_id_does_not_block_a_retry(api_client) -> None:
+    import threading
+
+    from gridsight.api.app import _RUNNING
+
+    client, _ = api_client
+    stopped = threading.Event()
+    stopped.set()  # its run was already stopped: the entry is stale
+    _RUNNING["stale-query-0001"] = (uuid4(), stopped)
+    try:
+        r = client.post(
+            "/query/stream",
+            data={"question": "Que signifie AL-01 ?", "query_id": "stale-query-0001"},
+            headers={"Authorization": "Bearer good"},
+        )
+        assert r.status_code == 200
+    finally:
+        _RUNNING.pop("stale-query-0001", None)
 
 
 def test_service_urls_must_be_http() -> None:

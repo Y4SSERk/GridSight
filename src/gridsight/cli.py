@@ -116,9 +116,11 @@ def _cmd_ingest_kb(args: argparse.Namespace) -> int:
         return 2
 
     def save_manifest() -> None:
-        manifest_path.write_text(
-            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        # Written to a temporary file then swapped in, so an interrupted save never leaves a
+        # truncated manifest behind.
+        tmp = manifest_path.with_name(manifest_path.name + ".tmp")
+        tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(manifest_path)
 
     pipeline = DocumentIngestionPipeline()
     failures = 0
@@ -129,27 +131,39 @@ def _cmd_ingest_kb(args: argparse.Namespace) -> int:
         if not pdf.exists():
             print(f"[skipped] {doc['document_id']}: {pdf} not found", file=sys.stderr)
             doc["status"] = "missing"
+            doc.pop("sha256", None)  # a hash is kept only for an ingested file
             failures += 1
             save_manifest()
             continue
         print(f"[ingest] {doc['document_id']} <- {pdf.name}", flush=True)
-        result = pipeline.ingest(
-            pdf,
-            document_id=doc["document_id"],
-            revision=doc["revision"],
-            title=doc.get("title"),
-            access_groups=args.access_groups,
-            document_type=doc.get("document_type"),
-            publisher=doc.get("publisher"),
-            publication_year=doc.get("publication_year"),
-            topic=doc.get("topic"),
-            source_url=doc.get("source_url"),
-        )
+        try:
+            result = pipeline.ingest(
+                pdf,
+                document_id=doc["document_id"],
+                revision=doc["revision"],
+                title=doc.get("title"),
+                access_groups=args.access_groups,
+                document_type=doc.get("document_type"),
+                publisher=doc.get("publisher"),
+                publication_year=doc.get("publication_year"),
+                topic=doc.get("topic"),
+                source_url=doc.get("source_url"),
+            )
+        # One broken document must not stop the others: it is recorded as failed and the
+        # run goes on (the exit code is still non-zero).
+        except Exception as exc:  # noqa: BLE001
+            print(f"[failed] {doc['document_id']}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            doc["status"] = "failed"
+            doc.pop("sha256", None)
+            failures += 1
+            save_manifest()
+            continue
         print(result.model_dump_json(indent=2))
         doc["status"] = result.status
         if result.status in {"active", "unchanged"}:
             doc["sha256"] = hashlib.sha256(pdf.read_bytes()).hexdigest()
         else:
+            doc.pop("sha256", None)
             failures += 1
         save_manifest()
     return 1 if failures else 0

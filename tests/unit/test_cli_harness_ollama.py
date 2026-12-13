@@ -119,6 +119,30 @@ def test_ingest_kb_saves_missing_status_even_when_last(
     pipeline.ingest.assert_not_called()
 
 
+def test_ingest_kb_continues_after_a_failing_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest_path = _kb(tmp_path, monkeypatch)
+    (tmp_path / "source_pdfs" / "b.pdf").write_bytes(b"%PDF-1.4 b")
+    saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for d in saved["documents"]:
+        d["sha256"] = "stale"  # hashes from an earlier, successful run
+    manifest_path.write_text(json.dumps(saved), encoding="utf-8")
+
+    pipeline = MagicMock()
+    ok = MagicMock(status="active")
+    ok.model_dump_json.return_value = "{}"
+    pipeline.ingest.side_effect = [RuntimeError("corrupt PDF"), ok]
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        assert cli_main(["ingest-kb"]) == 1
+    assert pipeline.ingest.call_count == 2  # DOC-B is still ingested after DOC-A fails
+    assert "corrupt PDF" in capsys.readouterr().err
+    docs = {d["document_id"]: d for d in json.loads(manifest_path.read_text("utf-8"))["documents"]}
+    assert docs["DOC-A"]["status"] == "failed" and "sha256" not in docs["DOC-A"]
+    assert docs["DOC-B"]["status"] == "active" and docs["DOC-B"]["sha256"] != "stale"
+    assert not (tmp_path / "manifest.json.tmp").exists()  # saved by an atomic swap
+
+
 def test_cli_ingest_passes_arguments_and_reports_status(capsys: pytest.CaptureFixture[str]) -> None:
     pipeline = MagicMock()
     pipeline.ingest.return_value = IngestionResult(

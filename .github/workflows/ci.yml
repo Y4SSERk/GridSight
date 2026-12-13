@@ -91,6 +91,9 @@ jobs:
         # `# noqa: S<rule>` for ruff), with the reason on the line above.
         # Python 3.14 is pinned: an older parser cannot read 3.14 syntax (e.g. `except A, B:`)
         # and bandit would silently skip those files, so the job also fails on any skipped file.
+        # `shell: bash` runs with `-o pipefail`, so a bandit finding fails the step even
+        # though its output goes through `tee` (the default shell has no pipefail).
+        shell: bash
         run: |
           uvx --python 3.14 bandit==1.9.4 -r src | tee bandit.txt
           grep -q "Files skipped (0)" bandit.txt

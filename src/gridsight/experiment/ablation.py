@@ -54,16 +54,28 @@ class AblationResult:
     failed_queries: int = 0
     per_query_details: list[dict[str, Any]] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, Any]:
+    def scores(self) -> dict[str, float]:
+        """The ranking metrics, or nothing when no query was scored (all searches failed):
+        0.0 would read as a real, poor score."""
+        if not self.num_queries:
+            return {}
         return {
-            "condition": self.condition,
-            "description": self.description,
             "mrr_at_3": self.mrr_at_3,
             "hit_at_1": self.hit_at_1,
             "hit_at_3": self.hit_at_3,
             "recall_at_5": self.recall_at_5,
             "ndcg_at_5": self.ndcg_at_5,
             "mrr_at_10": self.mrr_at_10,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        unscored = dict.fromkeys(
+            ("mrr_at_3", "hit_at_1", "hit_at_3", "recall_at_5", "ndcg_at_5", "mrr_at_10")
+        )
+        return {
+            "condition": self.condition,
+            "description": self.description,
+            **(self.scores() or unscored),  # null, not 0.0, when nothing was scored
             "num_queries": self.num_queries,
             "failed_queries": self.failed_queries,
             "evaluation_duration_seconds": self.evaluation_duration_seconds,
@@ -255,13 +267,19 @@ class AblationRunner:
                 )
             )
 
-        # A condition whose searches all failed has no ranking to compare.
-        scored = [r for r in results if r.num_queries]
-        best = max(scored, key=lambda r: r.mrr_at_10).condition if scored else ""
+        # Conditions are compared only when each was scored on the whole test split: after a
+        # failed search they would be ranked on different queries.
+        failed_conditions = [r.condition for r in results if r.failed_queries]
+        best = (
+            max(results, key=lambda r: r.mrr_at_10).condition
+            if results and not failed_conditions
+            else ""
+        )
         return AblationReport(
             results=results,
             best_condition=best,
             metadata={
+                "conditions_with_failed_searches": failed_conditions,
                 "num_test_triplets": len(test_triplets),
                 "conditions_evaluated": len(results),
                 "conditions_skipped": skipped,
@@ -362,14 +380,10 @@ class MLflowExperimentLogger:
                 # 3. Log ablation results (all metrics including extended ones)
                 for result in ablation_report.results:
                     prefix = f"ablation_{result.condition}"
+                    # A condition with no scored query logs its counts only, no 0.0 scores.
                     mlflow.log_metrics(
                         {
-                            f"{prefix}_mrr_at_3": result.mrr_at_3,
-                            f"{prefix}_hit_at_1": result.hit_at_1,
-                            f"{prefix}_hit_at_3": result.hit_at_3,
-                            f"{prefix}_recall_at_5": result.recall_at_5,
-                            f"{prefix}_ndcg_at_5": result.ndcg_at_5,
-                            f"{prefix}_mrr_at_10": result.mrr_at_10,
+                            **{f"{prefix}_{k}": v for k, v in result.scores().items()},
                             f"{prefix}_num_queries": result.num_queries,
                             f"{prefix}_failed_queries": result.failed_queries,
                         }
