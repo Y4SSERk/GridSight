@@ -29,6 +29,14 @@ MIN_OCR_BLOCK_CHARS = 20  # same floor as DocumentChunker.min_chars_per_chunk
 BOLD_FLAG = 16  # PyMuPDF span flag
 SUBHEADING_MAX_RATIO = 1.4  # sub-headings ~1.2x body text; section titles ~1.7x
 TABLE_TITLE_MAX_CHARS = 120
+# A published figure caption at the start of a line: "Figure 2-1: Example…", "Figure 3. Safety…",
+# "Fig. 4 - EL image…", "Figure 1-1 The required…". The caption text must start with a capital,
+# which leaves out running text that merely mentions a figure ("Figure 2, which…", "Figure 2
+# shows…").
+_FIGURE_CAPTION = re.compile(
+    r"^[ \t]*((?:Figure|Fig\.)[ \t]*\d+(?:[-.]\d+)*)[ \t]*(?:[:.\u2013-][ \t]*|[ \t]+)(?=[A-Z])",
+    re.MULTILINE,
+)
 
 
 @lru_cache(maxsize=1)
@@ -216,7 +224,13 @@ class PDFExtractor:
         return rows_chunks
 
     def _extract_figures(self, page: pymupdf.Page, page_number: int) -> list[ExtractedChunk]:
-        """Extract embedded images, figure IDs (e.g. FIG-01), and captions."""
+        """Extract embedded images with their figure ID and caption.
+
+        Two labelling styles are recognised: GridSight's own `FIG-01 : caption` labels, and the
+        published style `Figure 2-1: caption` (IEA-PVPS reports and similar). A page whose
+        images carry a figure caption holds technical figures; uncaptioned images are kept as
+        illustrations.
+        """
         fig_chunks: list[ExtractedChunk] = []
         images = page.get_images()
         if not images:
@@ -227,16 +241,22 @@ class PDFExtractor:
         # Prefer the label *defined* on this page ("FIG-04 : caption"), not one merely mentioned.
         defined = re.findall(r"^\s*(FIG-\d+)\s*[:\-\u2013]", page_text, re.MULTILINE)
         fig_refs = defined or re.findall(r"FIG-\d+", page_text)
-        is_technical = bool(fig_refs)
-        default_fig_id = fig_refs[0] if is_technical else f"FIG-P{page_number:02d}"
+        published = None if fig_refs else _FIGURE_CAPTION.search(page_text)
+        is_technical = bool(fig_refs) or published is not None
+        # Published figure numbers repeat across a report (a second "Figure 6" in another
+        # chapter), so those figures keep a page-based ID and store their label alongside.
+        default_fig_id = fig_refs[0] if fig_refs else f"FIG-P{page_number:02d}"
+        figure_label = published.group(1) if published else ""
 
-        # Find caption line
         caption = ""
-        for line in page_text.splitlines():
-            line_s = line.strip()
-            if default_fig_id in line_s:
-                caption = line_s
-                break
+        if published:
+            caption = page_text[published.start() :].strip().split("\n", 1)[0].strip()
+        else:
+            for line in page_text.splitlines():
+                line_s = line.strip()
+                if default_fig_id in line_s:
+                    caption = line_s
+                    break
 
         image_kind = (
             "technical_diagram"
@@ -267,6 +287,7 @@ class PDFExtractor:
                     content_text=content_text,
                     structured_data={
                         "figure_id": fig_id,
+                        "figure_label": figure_label,
                         "caption": caption,
                         "image_format": "png",
                         "width": base_image.get("width"),

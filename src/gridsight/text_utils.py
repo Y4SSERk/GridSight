@@ -9,6 +9,9 @@ STOPWORDS = frozenset(
     {
         # English
         "the", "and", "for", "are", "what", "with", "this", "that", "from", "how", "can",
+        "which", "when", "where", "why", "who", "does", "did", "should", "would", "could",
+        "will", "was", "were", "has", "have", "had", "been", "there", "their", "they", "them",
+        "you", "your", "our", "its", "into", "about", "not", "but", "any", "all", "tell",
         # French
         "les", "des", "une", "que", "qui", "dans", "pour", "sur", "avec", "est", "sont",
         "par", "pas", "plus", "faire", "cas", "quelles", "quels", "quel", "quelle", "comment",

@@ -33,6 +33,11 @@ _SAFE_CODE = re.compile(r"^[A-Z0-9_-]{1,40}$")
 
 EXCLUDED_TECH_IDENTIFIERS = frozenset({"IEA-PVPS"})
 
+# Text-search configuration for `elements.content_tsvector`, matching the knowledge base's
+# language (the IEA-PVPS corpus is English). The stored vectors were built with it: change it
+# only together with a migration that rebuilds them (see migration 005).
+FTS_CONFIG = "english"
+
 
 class RevisionConflictError(ValueError):
     """Raised when ingestion would overwrite an already-active revision with different content."""
@@ -321,12 +326,16 @@ class PostgresStorageAdapter:
                 :revision_id, :element_id, :element_type, :page_number,
                 :content_text, :structured_data, :content_hash_sha256,
                 :minio_asset_key, :qdrant_point_id, :access_groups, :equipment_type,
-                to_tsvector('french', coalesce(:content_text, ''))
+                to_tsvector(CAST(:fts_config AS regconfig), coalesce(:content_text, ''))
             )
             """
         )
         rows = [
-            {**e, "structured_data": json.dumps(e.get("structured_data") or {})}
+            {
+                **e,
+                "structured_data": json.dumps(e.get("structured_data") or {}),
+                "fts_config": FTS_CONFIG,
+            }
             for e in elements_data
         ]
         with self.engine.begin() as conn:
@@ -454,7 +463,7 @@ class PostgresStorageAdapter:
         access_groups: list[str],
         limit: int = 10,
     ) -> list[RetrievedElement]:
-        """French full-text search (stemmed terms OR-ed, ranked by ts_rank) over active revisions."""
+        """Full-text search (stemmed terms OR-ed, ranked by ts_rank) over active revisions."""
         if not access_groups or not query.strip() or not revision_ids:
             return []
 
@@ -468,8 +477,13 @@ class PostgresStorageAdapter:
             JOIN document_revisions dr ON dr.id = e.revision_id
             -- OR semantics: any stemmed query term matches; ts_rank rewards rows matching more.
             CROSS JOIN LATERAL (
-                SELECT NULLIF(replace(plainto_tsquery('french', :query)::text, '&', '|'), '')
-                       ::tsquery AS tsq
+                SELECT NULLIF(
+                           replace(
+                               plainto_tsquery(CAST(:fts_config AS regconfig), :query)::text,
+                               '&', '|'
+                           ),
+                           ''
+                       )::tsquery AS tsq
             ) q
             WHERE e.revision_id = ANY(:rev_ids)
               AND e.access_groups && :access_groups
@@ -483,6 +497,7 @@ class PostgresStorageAdapter:
         )
         params = {
             "query": query,
+            "fts_config": FTS_CONFIG,
             "rev_ids": revision_ids,
             "access_groups": access_groups,
             "limit": limit,

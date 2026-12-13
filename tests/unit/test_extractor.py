@@ -53,36 +53,112 @@ def test_extract_from_synthetic_pdf(tmp_path) -> None:
     assert ElementType.OCR_PAGE in types
 
 
+def _png() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), (90, 120, 200)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _figure_page_pdf(tmp_path, text: str, page_number: int = 2):
+    """A PDF whose page `page_number` holds one image and `text` below it."""
+    pdf_path = tmp_path / "figure.pdf"
+    doc = pymupdf.open()
+    for n in range(1, page_number + 1):
+        page = doc.new_page()
+        if n == page_number:
+            page.insert_image(pymupdf.Rect(50, 50, 250, 200), stream=_png())
+            page.insert_text((50, 230), text)
+            # Enough body text that the page is not taken for a scanned one.
+            page.insert_text(
+                (50, 280), "Electroluminescence imaging reveals cell cracks and inactive areas."
+            )
+        else:
+            page.insert_text((50, 50), "Introduction to electroluminescence field inspection.")
+    doc.save(str(pdf_path))
+    doc.close()
+    return pdf_path
+
+
 @pytest.mark.unit
-def test_figure_classification_on_manual() -> None:
-    """Verify that the extractor correctly classifies technical diagrams vs cover illustration."""
+@pytest.mark.parametrize(
+    ("text", "label"),
+    [
+        ("Figure 2-1: EL image of a module with cracked cells", "Figure 2-1"),
+        ("Figure 3. Safety categories of PV failures", "Figure 3"),
+        ("Figure 1-1 The required time for the inspection of PV modules", "Figure 1-1"),
+        ("Fig. 4 - Potential induced degradation pattern", "Fig. 4"),
+    ],
+)
+def test_published_figure_caption_marks_a_technical_figure(tmp_path, text, label) -> None:
+    """IEA-style captions ("Figure 2-1: ...") make a technical figure, searchable by photo."""
+    chunks = PDFExtractor().extract(_figure_page_pdf(tmp_path, text))
+    (fig,) = [c for c in chunks if c.element_type == ElementType.FIGURE]
+    assert fig.structured_data["is_technical_diagram"] is True
+    assert fig.structured_data["image_kind"] == "technical_diagram"
+    assert fig.structured_data["figure_label"] == label
+    assert fig.caption.startswith(label)
+    # Figure numbers repeat across a report: the ID stays page-based, hence unique.
+    assert fig.element_id == "FIG-P02"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Figure 2, which also shows the detection time, is discussed below.",
+        "Figure 2 shows the timeline from fault to resolution.",
+        "A photograph of the inspection team on site.",
+    ],
+)
+def test_figure_mention_is_not_a_caption(tmp_path, text) -> None:
+    """Running text that merely mentions a figure leaves the image an illustration."""
+    chunks = PDFExtractor().extract(_figure_page_pdf(tmp_path, text))
+    (fig,) = [c for c in chunks if c.element_type == ElementType.FIGURE]
+    assert fig.structured_data["is_technical_diagram"] is False
+    assert fig.structured_data["image_kind"] == "illustration"
+    assert fig.structured_data["figure_label"] == ""
+
+
+@pytest.mark.unit
+def test_gridsight_fig_label_still_recognised(tmp_path) -> None:
+    chunks = PDFExtractor().extract(
+        _figure_page_pdf(tmp_path, "FIG-04 : String wiring diagram of the inverter")
+    )
+    (fig,) = [c for c in chunks if c.element_type == ElementType.FIGURE]
+    assert fig.element_id == "FIG-04"
+    assert fig.structured_data["is_technical_diagram"] is True
+    assert fig.caption.startswith("FIG-04")
+
+
+_EL_REPORT = "data/knowledge_base/source_pdfs/iea_el_imaging_2018.pdf"
+
+
+@pytest.mark.unit
+def test_figure_classification_on_iea_report() -> None:
+    """On the IEA EL/IR report, captioned figures are technical and the cover is not."""
     from pathlib import Path
 
-    pdf_path = Path("data/knowledge_base/source_pdfs/iea_el_imaging_2018.pdf")
+    pdf_path = Path(_EL_REPORT)
     if not pdf_path.exists():
         pytest.skip("Knowledge-base PDF not placed yet")
 
-    extractor = PDFExtractor()
-    chunks = extractor.extract(pdf_path)
+    figures = [c for c in PDFExtractor().extract(pdf_path) if c.element_type == ElementType.FIGURE]
 
-    figures = [c for c in chunks if c.element_type == ElementType.FIGURE]
-    assert len(figures) == 6
+    cover = [f for f in figures if f.page_number == 1]
+    assert cover
+    assert all(f.structured_data["image_kind"] == "cover_illustration" for f in cover)
 
-    # Page 1 must be classified as non-technical cover illustration
-    cover_figs = [f for f in figures if f.page_number == 1]
-    assert len(cover_figs) == 1
-    assert cover_figs[0].structured_data["is_technical_diagram"] is False
-    assert cover_figs[0].structured_data["image_kind"] == "cover_illustration"
-
-    # Pages 2-6 must be classified as technical diagrams FIG-01 through FIG-05
-    tech_figs = [f for f in figures if f.page_number > 1]
-    assert len(tech_figs) == 5
-    tech_ids = {f.element_id for f in tech_figs}
-    assert tech_ids == {"FIG-01", "FIG-02", "FIG-03", "FIG-04", "FIG-05"}
-    for tf in tech_figs:
-        assert tf.structured_data["is_technical_diagram"] is True
-        assert tf.structured_data["image_kind"] == "technical_diagram"
-        assert len(tf.caption or "") > 10
+    technical = [f for f in figures if f.structured_data["is_technical_diagram"]]
+    # Nearly every figure of the report is captioned: visual search must have them to search.
+    assert len(technical) >= 0.8 * len(figures)
+    for f in technical:
+        assert f.structured_data["figure_label"].startswith(("Figure", "Fig."))
+        assert len(f.caption or "") > 10
+    assert len({f.element_id for f in figures}) == len(figures)
 
 
 @pytest.mark.unit
@@ -90,7 +166,7 @@ def test_table_rows_carry_their_heading() -> None:
     """A row read alone keeps its context: it is prefixed with its sub-heading."""
     from pathlib import Path
 
-    pdf_path = Path("data/knowledge_base/source_pdfs/iea_el_imaging_2018.pdf")
+    pdf_path = Path(_EL_REPORT)
     if not pdf_path.exists():
         pytest.skip("Knowledge-base PDF not placed yet")
 
@@ -99,9 +175,10 @@ def test_table_rows_carry_their_heading() -> None:
         for c in PDFExtractor().extract(pdf_path)
         if c.element_type == ElementType.TABLE_ROW
     }
-    ticket_field = rows["P07-TAB02-R02"]
-    assert ticket_field.structured_data["table_title"] == "Exemple de ticket a preparer"
-    assert ticket_field.content_text.startswith("Exemple de ticket a preparer — Champ: Titre")
-    # Section titles are too broad to prefix rows with: the alarm table keeps its plain rows.
-    assert rows["P05-TAB01-R01"].structured_data["table_title"] == ""
-    assert rows["P05-TAB01-R01"].content_text.startswith("Code: AL-01")
+    camera = rows["P27-TAB01-R01"]
+    title = camera.structured_data["table_title"]
+    assert title.endswith("Camera requirements")
+    assert camera.content_text.startswith(f"{title} \u2014 Camera")
+    # A table without a sub-heading above it keeps its plain rows.
+    assert rows["P28-TAB01-R01"].structured_data["table_title"] == ""
+    assert rows["P28-TAB01-R01"].content_text.startswith("Accuracy: Focus")

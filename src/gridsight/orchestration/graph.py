@@ -57,9 +57,12 @@ logger = logging.getLogger(__name__)
 
 Intent = Literal["clarify", "ticket_draft", "mcp_history", "document_retrieval"]
 
+# Users may ask in French or English: both phrasings route the same way.
 _TICKET_PATTERN = re.compile(
     r"(cr[ée]er|ouvrir|g[ée]n[ée]rer|d[ée]clarer)\s+(un\s+)?ticket|nouveau ticket|"
-    r"cr[ée]ation de ticket",
+    r"cr[ée]ation de ticket|"
+    r"\b(create|open|raise|file|log|submit)\s+(an?\s+|the\s+)?(new\s+)?ticket\b|"
+    r"\bnew ticket\b",
     re.IGNORECASE,
 )
 _HISTORY_KEYWORDS = (
@@ -69,6 +72,17 @@ _HISTORY_KEYWORDS = (
     "interventions passées",
     "incidents passés",
     "tickets ouverts",
+    # Not a bare "history": that route skips the documents ("history of PID research").
+    "maintenance history",
+    "intervention history",
+    "incident history",
+    "ticket history",
+    "equipment history",
+    "past interventions",
+    "past incidents",
+    "previous interventions",
+    "previous incidents",
+    "open tickets",
 )
 MAX_RETRIEVAL_ATTEMPTS = 2
 MAX_CITATION_REPAIRS = 1
@@ -153,7 +167,14 @@ class AssistantState(TypedDict, total=False):
     budget_tracker: BudgetTracker
 
 
-_ABSTENTION_MARKERS = ("insufficient", "insuffisant", "aucune preuve", "pas d'element")
+_ABSTENTION_MARKERS = (
+    "insufficient",
+    "insuffisant",
+    "aucune preuve",
+    "pas d'element",
+    "no evidence",
+    "not enough evidence",
+)
 
 
 def is_abstention(answer: str) -> bool:

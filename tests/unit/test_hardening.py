@@ -186,6 +186,34 @@ def test_intent_classification() -> None:
     assert classify_intent("Que signifie AL-01 ?", False) == "document_retrieval"
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("query", "intent"),
+    [
+        ("Create a ticket for INV-03", "ticket_draft"),
+        ("Please open a new ticket on STR-12", "ticket_draft"),
+        ("What is the maintenance history of INV-02?", "mcp_history"),
+        ("Show the open tickets for INV-02", "mcp_history"),
+        # A general "history" question is about the documents, not an equipment's record.
+        ("What is the history of potential induced degradation research?", "document_retrieval"),
+        ("How do I detect cracked cells with EL imaging?", "document_retrieval"),
+        ("what is this?", "clarify"),
+    ],
+)
+def test_intent_classification_english(query: str, intent: str) -> None:
+    from gridsight.orchestration.graph import classify_intent
+
+    assert classify_intent(query, False) == intent
+
+
+@pytest.mark.unit
+def test_english_abstention_is_recognised() -> None:
+    from gridsight.orchestration.graph import is_abstention
+
+    assert is_abstention("There is no evidence in the documentation for this.")
+    assert not is_abstention("Cracked cells appear as dark lines in EL images [1].")
+
+
 def _orchestrator(model_answers: list[str], report_valid: list[bool]) -> tuple[object, MagicMock]:
     from gridsight.orchestration.graph import WorkflowOrchestrator
     from gridsight.retrieval.citation import CitationReport
