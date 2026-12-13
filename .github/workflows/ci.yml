@@ -87,8 +87,13 @@ jobs:
         with:
           python-version: "3.14"
       - name: Static security analysis (bandit, medium+ severity and confidence)
-        # Reviewed exceptions are marked inline with `# nosec <rule> - <reason>`.
-        run: uvx bandit==1.9.4 -r src -q --severity-level medium --confidence-level medium
+        # Reviewed exceptions are marked `# nosec <rule>`, with the reason on the line above.
+        # Python 3.14 is pinned: an older parser cannot read 3.14 syntax (e.g. `except A, B:`)
+        # and bandit would silently skip those files, so the job also fails on any skipped file.
+        run: |
+          uvx --python 3.14 bandit==1.9.4 -r src \
+            --severity-level medium --confidence-level medium | tee bandit.txt
+          grep -q "Files skipped (0)" bandit.txt
       - name: Dependency vulnerability scan (pip-audit)
         # Accepted advisories: transformers 4.x / sentence-transformers 3.x are held below 5.x
         # on purpose (pyproject.toml: 5.x changes Jina CLIP v2's image vectors and breaks the
