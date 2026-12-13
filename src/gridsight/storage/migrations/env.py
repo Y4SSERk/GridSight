@@ -33,7 +33,7 @@ def _get_url() -> str:
         from gridsight.config import get_settings
 
         return get_settings().postgres_dsn
-    except Exception:
+    except Exception:  # noqa: BLE001 - missing settings fall back to alembic.ini
         # Fallback: allow sqlalchemy.url in alembic.ini for CI or manual use
         url = config.get_main_option("sqlalchemy.url")
         if url:

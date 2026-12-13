@@ -588,7 +588,7 @@ def _live_answer(conv_id: str) -> None:
 
 
 def _greeting(user: Principal, equipment_id: str) -> None:
-    hour = datetime.now().hour
+    hour = datetime.now().astimezone().hour  # local time of the machine running the UI
     hello = "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
     st.markdown(
         f'<div class="md-hello"><div class="md-mark"></div>'

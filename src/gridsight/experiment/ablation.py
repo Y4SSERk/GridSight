@@ -204,7 +204,8 @@ class AblationRunner:
                         limit_per_channel=self.limit_per_channel,
                         top_k_rerank=self.top_k_retrieve,
                     )
-                except Exception as exc:
+                # One failed query is scored as "nothing retrieved"; the ablation continues.
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("AblationRunner: query failed: %s", exc)
                     retrieved = []
                 ids = [el.element_id for el in retrieved]
@@ -360,15 +361,13 @@ class MLflowExperimentLogger:
 
                 # 4. Log dataset and report as artifacts
                 with tempfile.TemporaryDirectory() as tmpdir:
-                    dataset_path = f"{tmpdir}/triplet_dataset.json"
-                    with open(dataset_path, "w", encoding="utf-8") as f:
-                        f.write(dataset.to_json())
-                    mlflow.log_artifact(dataset_path, artifact_path="m4_data")
+                    dataset_path = Path(tmpdir) / "triplet_dataset.json"
+                    dataset_path.write_text(dataset.to_json(), encoding="utf-8")
+                    mlflow.log_artifact(str(dataset_path), artifact_path="m4_data")
 
-                    report_path = f"{tmpdir}/ablation_report.json"
-                    with open(report_path, "w", encoding="utf-8") as f:
-                        f.write(ablation_report.to_json())
-                    mlflow.log_artifact(report_path, artifact_path="m4_data")
+                    report_path = Path(tmpdir) / "ablation_report.json"
+                    report_path.write_text(ablation_report.to_json(), encoding="utf-8")
+                    mlflow.log_artifact(str(report_path), artifact_path="m4_data")
 
             return run_id
         finally:

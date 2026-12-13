@@ -320,7 +320,7 @@ def health(
         try:
             probe()
             checks[name] = True
-        except Exception:
+        except Exception:  # noqa: BLE001 - any failure of a probe means "unhealthy"
             checks[name] = False
     if checks["postgres"]:
         mismatched = _index_model_mismatches(svc)

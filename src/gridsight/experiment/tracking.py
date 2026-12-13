@@ -15,10 +15,10 @@ def mlflow_is_running(tracking_uri: str, timeout: float = 2.0) -> bool:
         url = f"{tracking_uri.rstrip('/')}/health"
         if not url.startswith(("http://", "https://")):
             return False
-        # Bandit B310: the URL was checked to be http(s) just above.
-        with urllib.request.urlopen(url, timeout=timeout) as r:  # nosec B310
+        # B310/S310: the URL was checked to be http(s) just above.
+        with urllib.request.urlopen(url, timeout=timeout) as r:  # noqa: S310  # nosec B310
             return bool(r.status == 200)
-    except Exception:
+    except Exception:  # noqa: BLE001 - any failure means "not running"
         return False
 
 

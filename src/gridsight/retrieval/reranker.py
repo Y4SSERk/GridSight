@@ -60,7 +60,7 @@ class NoOpRerankerService:
 
     def rerank(
         self,
-        query: str,
+        query: str,  # noqa: ARG002 - same signature as the real reranker (called by keyword)
         candidates: list[RetrievedElement],
         top_k: int = 3,
     ) -> list[RetrievedElement]:

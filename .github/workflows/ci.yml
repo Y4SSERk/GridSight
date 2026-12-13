@@ -56,9 +56,9 @@ jobs:
       - name: Start MinIO-compatible object storage
         run: |
           docker run -d --name minio -p 9000:9000 \
-            -e MINIO_ROOT_USER=$MINIO_ACCESS_KEY -e MINIO_ROOT_PASSWORD=$MINIO_SECRET_KEY \
+            -e MINIO_ROOT_USER="$MINIO_ACCESS_KEY" -e MINIO_ROOT_PASSWORD="$MINIO_SECRET_KEY" \
             docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z server /data
-          for i in $(seq 1 30); do curl -sf http://localhost:9000/minio/health/ready && break; sleep 2; done
+          for _ in $(seq 1 30); do curl -sf http://localhost:9000/minio/health/ready && break; sleep 2; done
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.14"
@@ -86,13 +86,13 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.14"
-      - name: Static security analysis (bandit, medium+ severity and confidence)
-        # Reviewed exceptions are marked `# nosec <rule>`, with the reason on the line above.
+      - name: Static security analysis (bandit, every severity)
+        # Any finding fails the job. Reviewed false positives are marked `# nosec <rule>` (and
+        # `# noqa: S<rule>` for ruff), with the reason on the line above.
         # Python 3.14 is pinned: an older parser cannot read 3.14 syntax (e.g. `except A, B:`)
         # and bandit would silently skip those files, so the job also fails on any skipped file.
         run: |
-          uvx --python 3.14 bandit==1.9.4 -r src \
-            --severity-level medium --confidence-level medium | tee bandit.txt
+          uvx --python 3.14 bandit==1.9.4 -r src | tee bandit.txt
           grep -q "Files skipped (0)" bandit.txt
       - name: Dependency vulnerability scan (pip-audit)
         # Accepted advisories: transformers 4.x / sentence-transformers 3.x are held below 5.x

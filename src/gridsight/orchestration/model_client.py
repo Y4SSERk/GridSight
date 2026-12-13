@@ -115,9 +115,9 @@ class OllamaModelClient:
         """Raise RuntimeError if Ollama is unreachable or the model is not available."""
         tags_url = f"{self.base_url}/api/tags"
         try:
-            req = urllib.request.Request(tags_url, method="GET")
-            # Bandit B310: the URL is checked to be http(s) (Settings / OllamaModelClient).
-            with urllib.request.urlopen(req, timeout=self.connect_timeout) as resp:  # nosec B310
+            req = urllib.request.Request(tags_url, method="GET")  # noqa: S310 - http(s) URL, checked in __init__
+            # B310/S310: the URL is checked to be http(s) (Settings / OllamaModelClient).
+            with urllib.request.urlopen(req, timeout=self.connect_timeout) as resp:  # noqa: S310  # nosec B310
                 body: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
         except urllib.error.URLError as exc:
             raise RuntimeError(
@@ -165,14 +165,14 @@ class OllamaModelClient:
             "keep_alive": self.keep_alive,
             "options": {"num_ctx": self.num_ctx, **self._thread_option()},
         }
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310 - http(s) URL, checked in __init__
             f"{self.base_url}/api/chat",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        # Bandit B310: the URL is checked to be http(s) (Settings / OllamaModelClient).
-        with urllib.request.urlopen(req, timeout=self.generate_timeout) as resp:  # nosec B310
+        # B310/S310: the URL is checked to be http(s) (Settings / OllamaModelClient).
+        with urllib.request.urlopen(req, timeout=self.generate_timeout) as resp:  # noqa: S310  # nosec B310
             resp.read()
 
     def generate(
@@ -211,7 +211,7 @@ class OllamaModelClient:
         }
 
         data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310 - http(s) URL, checked in __init__
             url,
             data=data,
             headers={"Content-Type": "application/json"},
@@ -221,8 +221,8 @@ class OllamaModelClient:
             1.0, min(self.generate_timeout, timeout) if timeout else self.generate_timeout
         )
         try:
-            # Bandit B310: the URL is checked to be http(s) (Settings / OllamaModelClient).
-            with urllib.request.urlopen(req, timeout=effective) as resp:  # nosec B310
+            # B310/S310: the URL is checked to be http(s) (Settings / OllamaModelClient).
+            with urllib.request.urlopen(req, timeout=effective) as resp:  # noqa: S310  # nosec B310
                 if sink is None:
                     result: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
                     content = str(result.get("message", {}).get("content", ""))

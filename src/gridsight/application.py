@@ -184,7 +184,8 @@ def ask_streaming(
         cancel_token = QUERY_CANCEL.set(stop)
         try:
             events.put(("final", ask(svc, user, question, equipment_id, images, document_ids)))
-        except BaseException as exc:
+        # Everything is forwarded to the consuming thread, which re-raises it there.
+        except BaseException as exc:  # noqa: BLE001
             events.put(("error", exc))
         finally:
             QUERY_CANCEL.reset(cancel_token)

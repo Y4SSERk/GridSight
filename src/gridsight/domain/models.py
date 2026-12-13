@@ -95,5 +95,3 @@ class RetrievedElement(BaseModel):
 
 class EmbeddingModelMismatchError(RuntimeError):
     """Raised when the query embedder's models did not embed an active revision."""
-
-    pass

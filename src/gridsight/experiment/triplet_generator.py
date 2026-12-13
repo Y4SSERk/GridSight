@@ -212,7 +212,8 @@ class TripletGenerator:
         split_definitions: dict[str, set[int]] | None = None,
     ) -> None:
         self.seed = seed
-        self.rng = random.Random(seed)
+        # Seeded on purpose: reproducible training data, not a secret (B311/S311 reviewed).
+        self.rng = random.Random(seed)  # noqa: S311  # nosec B311
         # None => derived per corpus by `generate` (contiguous page blocks).
         self.split_definitions: dict[str, set[int]] = split_definitions or {}
 

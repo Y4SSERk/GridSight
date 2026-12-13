@@ -148,6 +148,8 @@ class PostgresStorageAdapter:
         if access_groups is not None:
             clauses.append("d.access_groups && :groups")
             params["groups"] = access_groups
+        # Only constants are interpolated into this SQL (fixed clauses / column list); every
+        # value is a bound parameter. Reviewed: bandit B608 / ruff S608 are false positives.
         stmt = text(
             f"""
             SELECT dr.id, dr.document_id, dr.revision,
@@ -155,7 +157,7 @@ class PostgresStorageAdapter:
             FROM documents d
             JOIN document_revisions dr ON dr.id = d.active_revision_id
             WHERE {" AND ".join(clauses)}
-            """
+            """  # noqa: S608  # nosec B608
         )
         if access_groups is not None:
             stmt = stmt.bindparams(bindparam("groups", type_=ARRAY(String)))
@@ -456,6 +458,8 @@ class PostgresStorageAdapter:
         if not access_groups or not query.strip() or not revision_ids:
             return []
 
+        # Only constants are interpolated into this SQL (fixed clauses / column list); every
+        # value is a bound parameter. Reviewed: bandit B608 / ruff S608 are false positives.
         stmt = text(
             f"""
             SELECT {_ELEMENT_COLUMNS},
@@ -472,7 +476,7 @@ class PostgresStorageAdapter:
               AND e.content_tsvector @@ q.tsq
             ORDER BY rank_score DESC, e.page_number, e.element_id
             LIMIT :limit
-            """
+            """  # noqa: S608  # nosec B608
         ).bindparams(
             bindparam("access_groups", type_=ARRAY(String)),
             bindparam("rev_ids", type_=ARRAY(PG_UUID(as_uuid=True))),
@@ -504,6 +508,8 @@ class PostgresStorageAdapter:
             return []
         regex_pattern = "[[:<:]](" + "|".join(codes) + ")[[:>:]]"
 
+        # Only constants are interpolated into this SQL (fixed clauses / column list); every
+        # value is a bound parameter. Reviewed: bandit B608 / ruff S608 are false positives.
         stmt = text(
             f"""
             SELECT {_ELEMENT_COLUMNS},
@@ -523,7 +529,7 @@ class PostgresStorageAdapter:
               )
             ORDER BY match_score DESC, e.page_number, e.element_id
             LIMIT :limit
-            """
+            """  # noqa: S608  # nosec B608
         ).bindparams(
             bindparam("access_groups", type_=ARRAY(String)),
             bindparam("rev_ids", type_=ARRAY(PG_UUID(as_uuid=True))),

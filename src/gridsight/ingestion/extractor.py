@@ -417,7 +417,8 @@ class PDFExtractor:
                 out = io.BytesIO()
                 img.save(out, format="PNG")
                 return out.getvalue()
-        except Exception:
+        # Pillow raises many types on odd images; the original bytes are kept as they are.
+        except Exception:  # noqa: BLE001
             return img_bytes
 
     def _is_header_or_footer(self, text: str, page_number: int) -> bool:
