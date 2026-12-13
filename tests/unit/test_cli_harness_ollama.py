@@ -69,7 +69,54 @@ def test_grant_rejects_unknown_permission_and_bad_id() -> None:
         service.grant_equipment("tech-01", "INV-01", ["write"])
     with pytest.raises(ValueError, match="1-100"):
         service.grant_equipment("tech-01", "   ", ["read"])
+    with pytest.raises(ValueError, match="No permission given"):
+        service.grant_equipment("tech-01", "INV-01", [])
+    with pytest.raises(ValueError, match=r"Unknown permission\(s\) write; allowed"):
+        service.grant_equipment("tech-01", "INV-01", ["read", "write"])
     service.engine.begin.assert_not_called()  # rejected before touching the database
+
+
+def _kb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A knowledge base with two manifest entries; only the first PDF is present."""
+    (tmp_path / "source_pdfs").mkdir()
+    (tmp_path / "source_pdfs" / "a.pdf").write_bytes(b"%PDF-1.4 a")
+    manifest = {
+        "source_dir": "source_pdfs",
+        "documents": [
+            {"document_id": "DOC-A", "filename": "a.pdf", "revision": "1"},
+            {"document_id": "DOC-B", "filename": "b.pdf", "revision": "1"},
+        ],
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setenv("KNOWLEDGE_BASE_DIR", str(tmp_path))
+    return tmp_path / "manifest.json"
+
+
+def test_ingest_kb_rejects_unknown_only_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _kb(tmp_path, monkeypatch)
+    pipeline = MagicMock()
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        assert cli_main(["ingest-kb", "--only", "DOC-A", "DOC-TYPO"]) == 2
+    assert "DOC-TYPO" in capsys.readouterr().err
+    pipeline.ingest.assert_not_called()  # nothing is ingested on a typo
+
+
+def test_ingest_kb_saves_missing_status_even_when_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest_path = _kb(tmp_path, monkeypatch)
+    pipeline = MagicMock()
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        # Only the missing document is processed: no later ingestion writes the manifest.
+        assert cli_main(["ingest-kb", "--only", "DOC-B"]) == 1
+    saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert {d["document_id"]: d.get("status") for d in saved["documents"]} == {
+        "DOC-A": None,
+        "DOC-B": "missing",
+    }
+    pipeline.ingest.assert_not_called()
 
 
 def test_cli_ingest_passes_arguments_and_reports_status(capsys: pytest.CaptureFixture[str]) -> None:

@@ -938,6 +938,40 @@ def test_api_rate_limits_questions_per_user(api_client) -> None:
     assert orchestrator.run.call_count == 1
 
 
+def test_refused_questions_do_not_use_the_quota(api_client) -> None:
+    import asyncio
+
+    from gridsight.api.app import _RUNNING, QueryRateLimiter, app
+
+    client, orchestrator = api_client
+    headers = {"Authorization": "Bearer good"}
+    app.state.query_limiter = QueryRateLimiter(per_minute=1)
+    ask = {"question": "Que signifie AL-01 ?"}
+
+    # 403: equipment the user may not read.
+    r = client.post("/query", data={**ask, "equipment_id": "OTHER"}, headers=headers)
+    assert r.status_code == 403
+    # 503: every slot taken.
+    app.state.query_slots = asyncio.Semaphore(0)
+    assert client.post("/query", data=ask, headers=headers).status_code == 503
+    assert client.post("/query/stream", data=ask, headers=headers).status_code == 503
+    app.state.query_slots = asyncio.Semaphore(1)
+    # 409: a query with this id is already running.
+    _RUNNING["dup-query-0001"] = (uuid4(), MagicMock())
+    try:
+        r = client.post(
+            "/query/stream", data={**ask, "query_id": "dup-query-0001"}, headers=headers
+        )
+        assert r.status_code == 409
+    finally:
+        _RUNNING.pop("dup-query-0001", None)
+
+    # None of these used the single question allowed per minute.
+    assert client.post("/query", data=ask, headers=headers).status_code == 200
+    assert client.post("/query", data=ask, headers=headers).status_code == 429
+    assert orchestrator.run.call_count == 1
+
+
 def test_service_urls_must_be_http() -> None:
     from pydantic import ValidationError
 

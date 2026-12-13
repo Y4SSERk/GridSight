@@ -9,8 +9,12 @@ name: gridsight
 #   Linux capability and run on a read-only root filesystem.
 
 # The compose network has a fixed subnet so that the TLS proxy has a fixed address: the API
-# trusts X-Forwarded-For from that address only (FORWARDED_ALLOW_IPS). An existing
-# gridsight_default network must be recreated once: `docker compose down` (volumes are kept).
+# trusts X-Forwarded-For from that address only (FORWARDED_ALLOW_IPS, which follows
+# GRIDSIGHT_PROXY_IP unless set). If GRIDSIGHT_SUBNET clashes with a local network, change it
+# AND set GRIDSIGHT_PROXY_IP to an address inside it: compose cannot derive one from the other,
+# and with only the subnet changed the proxy fails to start ("no configured subnet contains
+# the IP address"). An existing gridsight_default network must be recreated once:
+# `docker compose down` (volumes are kept).
 networks:
   default:
     ipam:
@@ -189,7 +193,7 @@ services:
       MINIO_ENDPOINT: minio:9000
       # The TLS proxy's fixed address (service `proxy`): only it is trusted for
       # X-Forwarded-For / X-Forwarded-Proto, so nobody else can spoof the client IP.
-      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.30.57.250}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-${GRIDSIGHT_PROXY_IP:-172.30.57.250}}
       MLFLOW_TRACKING_URI: http://mlflow:5000
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434}
       HF_HOME: /home/gridsight/.cache/huggingface
@@ -274,6 +278,7 @@ services:
       - "${PROXY_BIND_ADDRESS:-127.0.0.1}:${HTTP_PORT:-80}:80"
     networks:
       default:
+        # Must lie inside GRIDSIGHT_SUBNET; the API trusts forwarded headers from this address.
         ipv4_address: ${GRIDSIGHT_PROXY_IP:-172.30.57.250}
     deploy:
       resources:

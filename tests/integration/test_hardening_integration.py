@@ -240,3 +240,43 @@ def test_failed_logins_are_audited_and_lock_the_account(settings) -> None:
         with auth.engine.begin() as conn:
             conn.execute(text("DELETE FROM audit_log WHERE resource_id = :u"), {"u": username})
             conn.execute(text("DELETE FROM users WHERE id = :u"), {"u": uid})
+
+
+def test_login_racing_a_password_change_gets_no_session(settings) -> None:
+    """A password change committed between a login's check and its session insert wins."""
+    import gridsight.security.auth as auth_mod
+
+    auth = AuthService(settings)
+    username = f"race-{uuid.uuid4().hex[:8]}"
+    with auth.engine.begin() as conn:
+        uid = conn.execute(
+            text(
+                "INSERT INTO users (username, full_name, password_hash, role) "
+                "VALUES (:u, 'Race Test', 'x', 'technician') RETURNING id"
+            ),
+            {"u": username},
+        ).scalar_one()
+    try:
+        auth.set_password(username, "old-password-123")
+        real_verify = auth_mod.verify_password
+
+        def verify_then_change(password: str, stored: str) -> bool:
+            ok = real_verify(password, stored)  # the old password is right at this point...
+            auth.set_password(username, "new-password-456")  # ...then it changes
+            return ok
+
+        with (
+            patch.object(auth_mod, "verify_password", verify_then_change),
+            pytest.raises(AuthError, match="Invalid credentials"),
+        ):
+            auth.login(username, "old-password-123")
+        with auth.engine.connect() as conn:
+            sessions = conn.execute(
+                text("SELECT COUNT(*) FROM sessions WHERE user_id = :u"), {"u": uid}
+            ).scalar_one()
+        assert sessions == 0
+        assert auth.login(username, "new-password-456")[0]  # the new password works
+    finally:
+        with auth.engine.begin() as conn:
+            conn.execute(text("DELETE FROM sessions WHERE user_id = :u"), {"u": uid})
+            conn.execute(text("DELETE FROM users WHERE id = :u"), {"u": uid})

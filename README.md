@@ -59,8 +59,10 @@ What protects a deployment, and what the operator still has to do.
   `PROXY_BIND_ADDRESS=0.0.0.0` and `GRIDSIGHT_SITE_ADDRESS` to the server's DNS name. Keep
   `API_BIND_ADDRESS` at `127.0.0.1`, because the plain-HTTP API port would bypass TLS.
 - The API trusts `X-Forwarded-For` only from the proxy's fixed address
-  (`FORWARDED_ALLOW_IPS`, default `172.30.57.250`). An older `gridsight_default` network has no
-  fixed subnet and must be recreated once with `docker compose down` (volumes are kept).
+  (`GRIDSIGHT_PROXY_IP`, default `172.30.57.250`; `FORWARDED_ALLOW_IPS` follows it unless set).
+  If the subnet `GRIDSIGHT_SUBNET` clashes with a local network, change it and set
+  `GRIDSIGHT_PROXY_IP` to an address inside the new subnet. An older `gridsight_default` network
+  has no fixed subnet and must be recreated once with `docker compose down` (volumes are kept).
 - **Ollama has no authentication.** Keep it on loopback, which is its default
   (`OLLAMA_HOST=127.0.0.1`). Docker Desktop still reaches it through `host.docker.internal`. On
   Linux, bind it to the Docker bridge (`OLLAMA_HOST=172.17.0.1`), never to `0.0.0.0`, and

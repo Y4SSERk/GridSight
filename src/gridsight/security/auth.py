@@ -187,9 +187,11 @@ class AuthService:
         eq_id = _normalise_equipment_id(equipment_id)
         perms = sorted(set(permissions))
         unknown = [p for p in perms if p not in EQUIPMENT_PERMISSIONS]
-        if unknown or not perms:
-            allowed = ", ".join(EQUIPMENT_PERMISSIONS)
-            raise ValueError(f"Unknown permission(s) {unknown or '[]'}; allowed: {allowed}")
+        allowed = ", ".join(EQUIPMENT_PERMISSIONS)
+        if not perms:
+            raise ValueError(f"No permission given; allowed: {allowed}")
+        if unknown:
+            raise ValueError(f"Unknown permission(s) {', '.join(unknown)}; allowed: {allowed}")
         with self.engine.begin() as conn:
             user = (
                 conn.execute(
@@ -314,6 +316,24 @@ class AuthService:
         groups = ROLE_ACCESS_GROUPS.get(row["role"], ["default"])
         token = secrets.token_urlsafe(32)
         with self.engine.begin() as conn:
+            # The password was checked against a hash read before this transaction. Re-read it
+            # with a row lock: a password change that committed in between makes this login
+            # fail, and one that starts now waits until this session exists, then closes it.
+            # Without this, a login racing `set_password` could leave a working session behind.
+            current = (
+                conn.execute(
+                    text("SELECT password_hash, is_active FROM users WHERE id = :uid FOR SHARE"),
+                    {"uid": row["id"]},
+                )
+                .mappings()
+                .first()
+            )
+            if (
+                current is None
+                or not current["is_active"]
+                or current["password_hash"] != row["password_hash"]
+            ):
+                raise AuthError("Invalid credentials")
             conn.execute(
                 text(
                     """

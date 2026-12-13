@@ -107,6 +107,19 @@ def _cmd_ingest_kb(args: argparse.Namespace) -> int:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     source_dir = kb_dir / manifest.get("source_dir", "source_pdfs")
     wanted = set(args.only or [])
+    unknown = sorted(wanted - {doc["document_id"] for doc in manifest["documents"]})
+    if unknown:
+        print(
+            f"Unknown document ID(s) for --only: {', '.join(unknown)} (not in {manifest_path})",
+            file=sys.stderr,
+        )
+        return 2
+
+    def save_manifest() -> None:
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+
     pipeline = DocumentIngestionPipeline()
     failures = 0
     for doc in manifest["documents"]:
@@ -117,6 +130,7 @@ def _cmd_ingest_kb(args: argparse.Namespace) -> int:
             print(f"[skipped] {doc['document_id']}: {pdf} not found", file=sys.stderr)
             doc["status"] = "missing"
             failures += 1
+            save_manifest()
             continue
         print(f"[ingest] {doc['document_id']} <- {pdf.name}", flush=True)
         result = pipeline.ingest(
@@ -137,9 +151,7 @@ def _cmd_ingest_kb(args: argparse.Namespace) -> int:
             doc["sha256"] = hashlib.sha256(pdf.read_bytes()).hexdigest()
         else:
             failures += 1
-        manifest_path.write_text(
-            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        save_manifest()
     return 1 if failures else 0
 
 

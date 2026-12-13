@@ -49,6 +49,9 @@ class AblationResult:
     recall_at_5: float = 0.0
     ndcg_at_5: float = 0.0
     mrr_at_10: float = 0.0
+    # Queries whose search raised: excluded from the metrics above (num_queries counts only the
+    # scored ones), so that a backend outage is reported as errors, not as a poor reranker.
+    failed_queries: int = 0
     per_query_details: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -62,6 +65,7 @@ class AblationResult:
             "ndcg_at_5": self.ndcg_at_5,
             "mrr_at_10": self.mrr_at_10,
             "num_queries": self.num_queries,
+            "failed_queries": self.failed_queries,
             "evaluation_duration_seconds": self.evaluation_duration_seconds,
         }
 
@@ -195,6 +199,7 @@ class AblationRunner:
             ranks: list[int] = []
             ndcgs: list[float] = []
             per_query: list[dict[str, Any]] = []
+            failed = 0
             for triplet in test_triplets:
                 try:
                     retrieved = svc.search_hybrid(
@@ -204,10 +209,19 @@ class AblationRunner:
                         limit_per_channel=self.limit_per_channel,
                         top_k_rerank=self.top_k_retrieve,
                     )
-                # One failed query is scored as "nothing retrieved"; the ablation continues.
+                # A failed search is not a ranking result: it is counted and reported apart,
+                # never scored as "nothing retrieved".
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("AblationRunner: query failed: %s", exc)
-                    retrieved = []
+                    failed += 1
+                    per_query.append(
+                        {
+                            "query": triplet.query[:80],
+                            "positive_id": triplet.positive_element_id,
+                            "error": f"{type(exc).__name__}: {exc}"[:200],
+                        }
+                    )
+                    continue
                 ids = [el.element_id for el in retrieved]
                 relevant = {triplet.positive_element_id}
                 rank = first_relevant_rank(ids, relevant)
@@ -232,18 +246,21 @@ class AblationRunner:
                     hit_at_1=_frac(ranks, lambda r: r == 1),
                     hit_at_3=_frac(ranks, lambda r: 0 < r <= 3),
                     recall_at_5=_frac(ranks, lambda r: 0 < r <= 5),
-                    ndcg_at_5=round(sum(ndcgs) / n, 4),
+                    ndcg_at_5=round(sum(ndcgs) / n, 4) if n else 0.0,
                     mrr_at_10=_mrr(ranks, 10),
                     num_queries=n,
+                    failed_queries=failed,
                     evaluation_duration_seconds=round(time.monotonic() - start_time, 2),
                     per_query_details=per_query,
                 )
             )
 
-        best = max(results, key=lambda r: r.mrr_at_10)
+        # A condition whose searches all failed has no ranking to compare.
+        scored = [r for r in results if r.num_queries]
+        best = max(scored, key=lambda r: r.mrr_at_10).condition if scored else ""
         return AblationReport(
             results=results,
-            best_condition=best.condition,
+            best_condition=best,
             metadata={
                 "num_test_triplets": len(test_triplets),
                 "conditions_evaluated": len(results),
@@ -354,6 +371,7 @@ class MLflowExperimentLogger:
                             f"{prefix}_ndcg_at_5": result.ndcg_at_5,
                             f"{prefix}_mrr_at_10": result.mrr_at_10,
                             f"{prefix}_num_queries": result.num_queries,
+                            f"{prefix}_failed_queries": result.failed_queries,
                         }
                     )
 

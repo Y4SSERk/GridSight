@@ -436,8 +436,12 @@ async def query(
 ) -> QueryResponse:
     """Ask the assistant. Optional inspection photos (PNG/JPEG/WebP, <= 8 MB, max 3)."""
     image_bytes = await _read_query_inputs(question, images)
-    _check_rate_limit(request, user)
+    eq_id = equipment_id.strip().upper()
+    if eq_id and not user.can(eq_id, "read"):
+        raise HTTPException(403, f"No access to equipment {eq_id}")
+    # The quota is charged last, so that a refused question (403, 503) does not use it up.
     slots = _query_slots(request)
+    _check_rate_limit(request, user)
     try:
         async with slots:
             state = await run_in_threadpool(
@@ -476,14 +480,17 @@ async def query_stream(
     # Checked before streaming starts, so that a refusal is a plain HTTP 403.
     if eq_id and not user.can(eq_id, "read"):
         raise HTTPException(403, f"No access to equipment {eq_id}")
-    _check_rate_limit(request, user)
     slots = _query_slots(request)
     cancel = threading.Event()
+    # The quota is charged only once the question is accepted (not for a 503 or 409).
     if query_id:
         with _RUNNING_LOCK:
             if query_id in _RUNNING:
                 raise HTTPException(409, "A query with this id is already running")
+            _check_rate_limit(request, user)
             _RUNNING[query_id] = (user.user_id, cancel)
+    else:
+        _check_rate_limit(request, user)
 
     async def events() -> AsyncIterator[str]:
         # The slot is taken inside the generator so it is always released, even if the
