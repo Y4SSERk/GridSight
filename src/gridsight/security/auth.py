@@ -144,14 +144,25 @@ class AuthService:
         self.settings = settings or get_settings()
         self.engine = engine or get_engine(self.settings)
 
-    def set_password(self, username: str, password: str) -> None:
+    def set_password(self, username: str, password: str) -> int:
+        """Set a new password and close every open session of that user.
+
+        A password change is what one does after a suspected compromise: a token stolen
+        before it must stop working at once, not when it expires. Returns the number of
+        sessions closed.
+        """
         with self.engine.begin() as conn:
-            res = conn.execute(
-                text("UPDATE users SET password_hash = :h WHERE username = :u"),
+            user_id = conn.execute(
+                text("UPDATE users SET password_hash = :h WHERE username = :u RETURNING id"),
                 {"h": hash_password(password), "u": username},
-            )
-            if res.rowcount != 1:
+            ).scalar()
+            if user_id is None:
                 raise AuthError(f"Unknown user {username!r}")
+            closed = conn.execute(
+                text("DELETE FROM sessions WHERE user_id = :uid"), {"uid": user_id}
+            ).rowcount
+            audit(conn, None, "PASSWORD_CHANGED", "user", username, {"sessions_closed": closed})
+        return int(closed)
 
     def register_equipment(self, equipment_id: str, name: str, model: str, site: str) -> str:
         """Create or update an equipment record; returns the normalised (upper-case) ID."""

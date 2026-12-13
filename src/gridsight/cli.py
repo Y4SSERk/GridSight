@@ -40,8 +40,8 @@ def _cmd_set_password(args: argparse.Namespace) -> int:
         if pwd != getpass.getpass("Repeat: "):
             print("The two passwords differ.", file=sys.stderr)
             continue
-        AuthService().set_password(args.username, pwd)
-        print(f"Password updated for {args.username}.")
+        closed = AuthService().set_password(args.username, pwd)
+        print(f"Password updated for {args.username} ({closed} open session(s) closed).")
         return 0
     print("Password not changed.", file=sys.stderr)
     return 1

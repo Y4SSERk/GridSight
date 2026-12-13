@@ -79,9 +79,16 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 \
             git /repo --config /repo/.gitleaks.toml --no-banner --redact
+      - name: Dockerfile misconfiguration scan (trivy, HIGH/CRITICAL fail the job)
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" aquasec/trivy:0.69.0 config \
+            --exit-code 1 --severity HIGH,CRITICAL /repo
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.14"
+      - name: Static security analysis (bandit, medium+ severity and confidence)
+        # Reviewed exceptions are marked inline with `# nosec <rule> - <reason>`.
+        run: uvx bandit==1.9.4 -r src -q --severity-level medium --confidence-level medium
       - name: Dependency vulnerability scan (pip-audit)
         # Accepted advisories: transformers 4.x / sentence-transformers 3.x are held below 5.x
         # on purpose (pyproject.toml: 5.x changes Jina CLIP v2's image vectors and breaks the

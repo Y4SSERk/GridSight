@@ -1,7 +1,26 @@
 name: gridsight
-# Security: infrastructure ports are published on 127.0.0.1 only (reachable from this machine,
-# not from the LAN). Containers still reach each other by service name on the compose network.
-# Set API_BIND_ADDRESS=0.0.0.0 only behind TLS (reverse proxy) to expose the API to the LAN.
+# Security:
+# - Infrastructure ports are published on 127.0.0.1 only (reachable from this machine, not from
+#   the LAN). Containers still reach each other by service name on the compose network.
+# - The `proxy` service (profile app) terminates TLS in front of the API. To serve the LAN, set
+#   PROXY_BIND_ADDRESS=0.0.0.0 and GRIDSIGHT_SITE_ADDRESS to the server's DNS name; keep the
+#   API itself on 127.0.0.1.
+# - Every container runs with no-new-privileges; the GridSight containers also drop every
+#   Linux capability and run on a read-only root filesystem.
+
+# The compose network has a fixed subnet so that the TLS proxy has a fixed address: the API
+# trusts X-Forwarded-For from that address only (FORWARDED_ALLOW_IPS). An existing
+# gridsight_default network must be recreated once: `docker compose down` (volumes are kept).
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${GRIDSIGHT_SUBNET:-172.30.57.0/24}
+
+x-no-new-privileges: &no-new-privileges
+  security_opt:
+    - no-new-privileges:true
+
 services:
   # ---------------------------------------------------------------------------
   # PostgreSQL 16 — Sole relational system of record
@@ -9,6 +28,7 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: gridsight-postgres
+    <<: *no-new-privileges
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-gridsight}
@@ -40,13 +60,14 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.20.2
     container_name: gridsight-qdrant
+    <<: *no-new-privileges
     restart: unless-stopped
     environment:
       # Every Qdrant request must carry this key (REST and gRPC).
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
     ports:
+      # REST only: GridSight does not use the gRPC port (6334), so it is not published.
       - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
-      - "127.0.0.1:6334:6334"
     volumes:
       - qdrantdata:/qdrant/storage
     deploy:
@@ -66,6 +87,7 @@ services:
   minio:
     image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
     container_name: gridsight-minio
+    <<: *no-new-privileges
     restart: unless-stopped
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-gridsight}
@@ -97,6 +119,7 @@ services:
     profiles: ["experiment"]
     image: ghcr.io/mlflow/mlflow:v3.18.0-full
     container_name: gridsight-mlflow
+    <<: *no-new-privileges
     restart: unless-stopped
     depends_on:
       postgres:
@@ -143,6 +166,11 @@ services:
     image: gridsight-api:latest
     container_name: gridsight-api
     restart: unless-stopped
+    <<: *no-new-privileges
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m   # OCR and upload scratch space; the rest of the filesystem is read-only
     depends_on:
       postgres:
         condition: service_healthy
@@ -159,8 +187,9 @@ services:
       QDRANT_HOST: qdrant
       QDRANT_PORT: "6333"
       MINIO_ENDPOINT: minio:9000
-      # Address(es) of your TLS reverse proxy, trusted for X-Forwarded-For.
-      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      # The TLS proxy's fixed address (service `proxy`): only it is trusted for
+      # X-Forwarded-For / X-Forwarded-Proto, so nobody else can spoof the client IP.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.30.57.250}
       MLFLOW_TRACKING_URI: http://mlflow:5000
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434}
       HF_HOME: /home/gridsight/.cache/huggingface
@@ -172,12 +201,15 @@ services:
       # Knowledge-base PDFs placed manually on the host (read by `gridsight ingest`).
       - ../data/knowledge_base:/app/data/knowledge_base:ro
     ports:
+      # Plain HTTP, for this machine only (the web UI, CLI tools). Other machines go through
+      # the TLS proxy; do not set API_BIND_ADDRESS=0.0.0.0, which would bypass it.
       - "${API_BIND_ADDRESS:-127.0.0.1}:8000:8000"
     deploy:
       resources:
         limits:
           # BGE-M3 + Jina CLIP v2 + BGE reranker on CPU (Ollama runs outside the container).
           memory: 10G
+          pids: 512
 
   # ---------------------------------------------------------------------------
   # Retention purge (opt-in with the API): expired sessions, unused approvals, old audit
@@ -188,6 +220,11 @@ services:
     image: gridsight-api:latest
     container_name: gridsight-purge
     restart: unless-stopped
+    <<: *no-new-privileges
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
     depends_on:
       api:
         condition: service_started
@@ -205,8 +242,47 @@ services:
       resources:
         limits:
           memory: 256M
+          pids: 64
+
+  # ---------------------------------------------------------------------------
+  # TLS reverse proxy (opt-in with the API). With the default site address `localhost`, Caddy
+  # issues a certificate from its own local CA (trust it once, see README); with a public DNS
+  # name it obtains a Let's Encrypt certificate (ports 80/443 must then be reachable).
+  # ---------------------------------------------------------------------------
+  proxy:
+    profiles: ["app"]
+    image: caddy:2.10-alpine
+    container_name: gridsight-proxy
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_started
+    <<: *no-new-privileges
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    environment:
+      GRIDSIGHT_SITE_ADDRESS: ${GRIDSIGHT_SITE_ADDRESS:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    ports:
+      - "${PROXY_BIND_ADDRESS:-127.0.0.1}:${HTTPS_PORT:-443}:443"
+      - "${PROXY_BIND_ADDRESS:-127.0.0.1}:${HTTP_PORT:-80}:80"
+    networks:
+      default:
+        ipv4_address: ${GRIDSIGHT_PROXY_IP:-172.30.57.250}
+    deploy:
+      resources:
+        limits:
+          memory: 128M
 
 volumes:
+  caddydata:
+  caddyconfig:
   hfcache:
   pgdata:
   qdrantdata:

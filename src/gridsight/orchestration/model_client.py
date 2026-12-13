@@ -98,6 +98,8 @@ class OllamaModelClient:
         num_predict: int = 384,
         num_thread: int = 0,
     ) -> None:
+        if not base_url.startswith(("http://", "https://")):
+            raise ValueError(f"Ollama URL must be http:// or https://, got {base_url!r}")
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.keep_alive = keep_alive
@@ -114,7 +116,8 @@ class OllamaModelClient:
         tags_url = f"{self.base_url}/api/tags"
         try:
             req = urllib.request.Request(tags_url, method="GET")
-            with urllib.request.urlopen(req, timeout=self.connect_timeout) as resp:
+            # Bandit B310: the URL is checked to be http(s) (Settings / OllamaModelClient).
+            with urllib.request.urlopen(req, timeout=self.connect_timeout) as resp:  # nosec B310
                 body: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
         except urllib.error.URLError as exc:
             raise RuntimeError(
@@ -168,7 +171,8 @@ class OllamaModelClient:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=self.generate_timeout) as resp:
+        # Bandit B310: the URL is checked to be http(s) (Settings / OllamaModelClient).
+        with urllib.request.urlopen(req, timeout=self.generate_timeout) as resp:  # nosec B310
             resp.read()
 
     def generate(
@@ -217,7 +221,8 @@ class OllamaModelClient:
             1.0, min(self.generate_timeout, timeout) if timeout else self.generate_timeout
         )
         try:
-            with urllib.request.urlopen(req, timeout=effective) as resp:
+            # Bandit B310: the URL is checked to be http(s) (Settings / OllamaModelClient).
+            with urllib.request.urlopen(req, timeout=effective) as resp:  # nosec B310
                 if sink is None:
                     result: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
                     content = str(result.get("message", {}).get("content", ""))

@@ -859,3 +859,133 @@ def test_platform_status_lists_only_readable_documents(api_client) -> None:
     assert [d["document_id"] for d in body["documents"]] == ["D1"]
     assert body["documents"][0]["text_vectors"] == 7 and body["bucket_exists"] is True
     assert client.get("/platform/status").status_code == 401
+
+
+# ------------------------------------------------------------------ transport hardening
+
+
+def test_request_id_is_echoed_only_when_well_formed(api_client) -> None:
+    client, _ = api_client
+    auth = {"Authorization": "Bearer good"}
+    ok = client.get("/me", headers={**auth, "x-request-id": "abc-123.DEF_4"})
+    assert ok.headers["x-request-id"] == "abc-123.DEF_4"
+    for forged in ("a" * 65, "x level=CRITICAL forged", 'id" injected="1', ""):
+        r = client.get("/me", headers={**auth, "x-request-id": forged})
+        assert r.headers["x-request-id"] != forged
+        assert len(r.headers["x-request-id"]) == 16
+
+
+def test_responses_carry_security_headers(api_client) -> None:
+    client, _ = api_client
+    r = client.get("/me", headers={"Authorization": "Bearer good"})
+    assert r.status_code == 200
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["x-frame-options"] == "DENY"
+    assert r.headers["referrer-policy"] == "no-referrer"
+    assert "default-src 'none'" in r.headers["content-security-policy"]
+    assert r.headers["cache-control"] == "no-store"
+    assert "strict-transport-security" not in r.headers  # plain HTTP: no HSTS
+    # Errors get the same headers.
+    assert client.get("/me").headers["x-content-type-options"] == "nosniff"
+    # The interactive docs load their assets from a CDN, so they get no CSP.
+    assert "content-security-policy" not in client.get("/docs").headers
+
+
+def test_hsts_is_sent_over_https_only() -> None:
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    from gridsight.api.app import _add_security_headers
+
+    def headers_for(scheme: str) -> Response:
+        scope = {"type": "http", "scheme": scheme, "path": "/me", "headers": [],
+                 "server": ("gridsight", 443), "query_string": b""}  # fmt: skip
+        response = Response()
+        _add_security_headers(Request(scope), response)
+        return response
+
+    assert "max-age=" in headers_for("https").headers["strict-transport-security"]
+    assert "strict-transport-security" not in headers_for("http").headers
+
+
+def test_query_rate_limiter_window() -> None:
+    from gridsight.api.app import QueryRateLimiter
+
+    limiter = QueryRateLimiter(per_minute=2, window_seconds=0.2)
+    alice, bob = uuid4(), uuid4()
+    assert limiter.retry_after(alice) == 0
+    assert limiter.retry_after(alice) == 0
+    assert limiter.retry_after(alice) >= 1  # third question within the window
+    assert limiter.retry_after(bob) == 0  # other users are not affected
+    import time
+
+    time.sleep(0.25)
+    assert limiter.retry_after(alice) == 0  # the window has passed
+    assert QueryRateLimiter(per_minute=0).retry_after(alice) == 0  # 0 disables the limit
+
+
+def test_api_rate_limits_questions_per_user(api_client) -> None:
+    from gridsight.api.app import QueryRateLimiter, app
+
+    client, orchestrator = api_client
+    headers = {"Authorization": "Bearer good"}
+    app.state.query_limiter = QueryRateLimiter(per_minute=1)
+    assert client.post("/query", data={"question": "Que signifie AL-01 ?"}, headers=headers)
+    r = client.post("/query", data={"question": "Que signifie AL-01 ?"}, headers=headers)
+    assert r.status_code == 429 and int(r.headers["retry-after"]) >= 1
+    r = client.post("/query/stream", data={"question": "Et AL-02 ?"}, headers=headers)
+    assert r.status_code == 429
+    assert orchestrator.run.call_count == 1
+
+
+def test_service_urls_must_be_http() -> None:
+    from pydantic import ValidationError
+
+    from gridsight.orchestration.model_client import OllamaModelClient
+
+    with pytest.raises(ValidationError, match="http"):
+        Settings(ollama_base_url="file:///etc/passwd")
+    with pytest.raises(ValueError, match="http"):
+        OllamaModelClient(base_url="ftp://example.org")
+
+
+# ------------------------------------------------------------------ MCP
+
+
+def test_mcp_tools_take_no_session_token_argument() -> None:
+    import asyncio
+
+    from gridsight.mcp.server import mcp
+
+    tools = asyncio.run(mcp.list_tools())
+    assert {t.name for t in tools} == {"get_equipment_history", "get_open_tickets", "create_ticket"}
+    for tool in tools:
+        assert not any(
+            "token" in p and p != "approval_token" for p in tool.parameters["properties"]
+        )
+
+
+def test_mcp_authenticates_with_the_environment_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gridsight.mcp import server
+    from gridsight.security.auth import AuthError
+
+    principal = Principal(
+        user_id=uuid4(), username="tech-01", role="technician",
+        access_groups=["default"], equipment_permissions={"PV-SITE-01": ["read"]},
+    )  # fmt: skip
+    service, auth = MagicMock(), MagicMock()
+    service.get_open_tickets.return_value = []
+    auth.authenticate.return_value = principal
+    monkeypatch.setattr(server, "_services", lambda: (service, auth))
+
+    service.settings.mcp_session_token = ""
+    with pytest.raises(AuthError, match="MCP_SESSION_TOKEN"):
+        server.get_open_tickets("PV-SITE-01")
+    auth.authenticate.assert_not_called()
+
+    service.settings.mcp_session_token = "env-token"
+    assert server.get_open_tickets("PV-SITE-01") == []
+    auth.authenticate.assert_called_once_with("env-token")
+    with pytest.raises(AuthError, match="denied"):
+        server.create_ticket("PV-SITE-01", "Titre", "Description", "t" * 30, str(uuid4()))
+    service.create_ticket.assert_not_called()

@@ -1,0 +1,29 @@
+# TLS termination in front of the GridSight API (docker-compose.yml, service `proxy`).
+{
+	# No admin API: the configuration is this file, read at start.
+	admin off
+}
+
+{$GRIDSIGHT_SITE_ADDRESS:localhost} {
+	# 3 photos of 8 MB at most per question (api/app.py), plus the form fields.
+	request_body {
+		max_size 30MB
+	}
+
+	# Caddy replaces any X-Forwarded-For sent by the client with the real client address
+	# (no trusted_proxies here), so the API's login lockout and audit log see the true IP.
+	reverse_proxy api:8000 {
+		# Answers are streamed (NDJSON): forward each line as soon as it is written.
+		flush_interval -1
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

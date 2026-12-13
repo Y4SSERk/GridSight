@@ -149,6 +149,16 @@ def test_login_session_and_permissions(settings) -> None:
         auth.logout(token)
         with pytest.raises(AuthError):
             auth.authenticate(token)
+
+        # A password change closes every open session (e.g. a token stolen before it).
+        first, _ = auth.login(username, "integration-pass-123")
+        second, _ = auth.login(username, "integration-pass-123")
+        assert auth.set_password(username, "integration-pass-456") == 2
+        for stale in (first, second):
+            with pytest.raises(AuthError):
+                auth.authenticate(stale)
+        fresh, _ = auth.login(username, "integration-pass-456")
+        assert auth.authenticate(fresh).user_id == principal.user_id
     finally:
         with auth.engine.begin() as conn:
             conn.execute(text("DELETE FROM users WHERE id = :u"), {"u": uid})
