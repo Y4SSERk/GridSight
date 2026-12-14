@@ -1,9 +1,8 @@
-"""Reranker experiment failure modes: checkpoint handling, empty datasets, seeds, MLflow errors."""
+"""Reranker experiment failure modes: empty datasets, seeds, bad models, MLflow errors."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from unittest.mock import patch
 
 import pytest
 
@@ -13,61 +12,13 @@ if TYPE_CHECKING:
 from gridsight.experiment.ablation import AblationRunner
 from gridsight.experiment.fine_tuning import RerankerFineTuner
 from gridsight.experiment.triplet_generator import TripletDataset, TripletGenerator
-from gridsight.retrieval.reranker import (
-    FineTunedRerankerService,
-    NoOpRerankerService,
-    SentenceTransformerRerankerService,
-)
+from gridsight.retrieval.reranker import NoOpRerankerService
 
 pytestmark = pytest.mark.unit
 
 
 # ---------------------------------------------------------------------------
-# 1. Checkpoint failure modes (strict vs non-strict)
-# ---------------------------------------------------------------------------
-
-
-class TestCheckpointFailureModes:
-    def test_missing_checkpoint_strict_raises_filenotfound(self, tmp_path: Path) -> None:
-        """In strict mode, a missing checkpoint directory must raise FileNotFoundError."""
-        missing_dir = tmp_path / "does_not_exist_at_all"
-        svc = FineTunedRerankerService(checkpoint_path=str(missing_dir), strict=True)
-        with pytest.raises(FileNotFoundError, match=r"checkpoint path.*does not exist"):
-            _ = svc.delegate
-
-    def test_empty_checkpoint_strict_raises_filenotfound(self, tmp_path: Path) -> None:
-        """In strict mode, an empty checkpoint directory must raise FileNotFoundError."""
-        empty_dir = tmp_path / "empty_checkpoint"
-        empty_dir.mkdir()
-        svc = FineTunedRerankerService(checkpoint_path=str(empty_dir), strict=True)
-        with pytest.raises(FileNotFoundError, match=r"checkpoint path.*does not exist or is empty"):
-            _ = svc.delegate
-
-    def test_corrupted_checkpoint_strict_raises_runtimeerror(self, tmp_path: Path) -> None:
-        """In strict mode, a corrupted checkpoint that fails model loading raises RuntimeError."""
-        corrupt_dir = tmp_path / "corrupt_ckpt"
-        corrupt_dir.mkdir()
-        (corrupt_dir / "config.json").write_text("{corrupt json")
-
-        with patch(
-            "sentence_transformers.CrossEncoder.__init__", side_effect=Exception("Corrupt weights")
-        ):
-            svc = FineTunedRerankerService(checkpoint_path=str(corrupt_dir), strict=True)
-            with pytest.raises(RuntimeError, match="failed to load checkpoint"):
-                _ = svc.delegate
-
-    def test_missing_checkpoint_nonstrict_fallback_sets_is_fallback(self, tmp_path: Path) -> None:
-        """In non-strict mode, missing checkpoint falls back and sets is_fallback=True."""
-        missing_dir = tmp_path / "not_there"
-        svc = FineTunedRerankerService(checkpoint_path=str(missing_dir), strict=False)
-        assert svc.is_fallback is False
-        delegate = svc.delegate
-        assert svc.is_fallback is True
-        assert isinstance(delegate, SentenceTransformerRerankerService)
-
-
-# ---------------------------------------------------------------------------
-# 2. NoOpRerankerService (pure RRF baseline verification)
+# 1. NoOpRerankerService (pure RRF baseline verification)
 # ---------------------------------------------------------------------------
 
 
@@ -106,7 +57,7 @@ class TestNoOpRerankerService:
 
 
 # ---------------------------------------------------------------------------
-# 3. Empty evaluation dataset handling
+# 2. Empty evaluation dataset handling
 # ---------------------------------------------------------------------------
 
 
@@ -119,7 +70,7 @@ class TestEmptyEvaluationDataset:
 
 
 # ---------------------------------------------------------------------------
-# 4. Deterministic seed behavior
+# 3. Deterministic seed behavior
 # ---------------------------------------------------------------------------
 
 
@@ -129,7 +80,7 @@ class TestDeterministicSeedBehavior:
             {
                 "element_id": f"E{i}",
                 "page_number": (i % 9) + 1,
-                "content_text": f"Texte de test suffisant pour element {i}.",
+                "content_text": f"Test text long enough for element {i}.",
             }
             for i in range(20)
         ]
@@ -143,14 +94,9 @@ class TestDeterministicSeedBehavior:
             assert t1.positive_element_id == t2.positive_element_id
             assert t1.negative_element_id == t2.negative_element_id
 
-    def test_fine_tuner_seed_parameter(self) -> None:
-        tuner = RerankerFineTuner(seed=777)
-        assert tuner.seed == 777
-        assert tuner.device in {"cpu", "cuda"}
-
 
 # ---------------------------------------------------------------------------
-# 5. Invalid model configuration
+# 4. Invalid model configuration
 # ---------------------------------------------------------------------------
 
 
@@ -167,7 +113,7 @@ class TestInvalidModelConfiguration:
 
 
 # ---------------------------------------------------------------------------
-# 6. MLflow logging failure behavior
+# 5. MLflow logging failure behavior
 # ---------------------------------------------------------------------------
 
 
@@ -189,7 +135,7 @@ class TestMLflowLoggingFailure:
         report = AblationReport(results=[], best_condition="")
 
         try:
-            with pytest.raises(Exception, match=r".*"):
+            with pytest.raises(Exception):  # noqa: B017
                 logger.log_experiment(
                     dataset=empty_ds,
                     fine_tuning_result=None,

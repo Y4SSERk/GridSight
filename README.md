@@ -1,11 +1,18 @@
 # GridSight
-A multimodal AI platform for solar PV inspection and maintenance, combining deep learning-based anomaly detection in electroluminescence images with evidence-grounded RAG and agentic workflows for intelligent diagnosis.
+An evidence-grounded multimodal assistant for solar PV inspection and maintenance: it answers
+technicians' questions (text, and EL/IR inspection photos) from the PV maintenance literature,
+with every answer cited to a page of a document, plus approval-gated maintenance tickets and
+MCP tools.
 
 ## Status
 
-Refitted from the MaintiDoc RAG platform: the ingestion, hybrid retrieval (PostgreSQL + Qdrant +
-MinIO), citation verification, LangGraph orchestration, approval-gated tickets, MCP tools, API and
-Streamlit UI are reused unchanged. No knowledge base is ingested yet.
+Implemented: ingestion, hybrid retrieval (PostgreSQL + Qdrant + MinIO), citation verification,
+LangGraph orchestration, approval-gated tickets, MCP tools, the API and the Streamlit UI.
+The knowledge base below is catalogued; ingest it before first use.
+
+Planned, not implemented: a deep-learning anomaly detector for electroluminescence images.
+Today an inspection photo is matched to the most similar figures of the documents; GridSight
+gives no defect classification of its own.
 
 ## Knowledge base
 
@@ -38,6 +45,53 @@ uv sync --all-extras
 uv run python -m uvicorn gridsight.api.app:app --port 8000      # needs Ollama running
 uv run python -m streamlit run src/gridsight/ui/app.py
 ```
+
+### Faster answers: the generation chain
+
+On CPU, the local Ollama model takes minutes per answer. With a free Groq API key, answers come
+from `gpt-oss-120b` in seconds, and Ollama remains the last resort:
+
+```
+LLM_CHAIN=groq,ollama
+GROQ_API_KEY=...            # https://console.groq.com/keys
+```
+
+- Providers are tried in order. One that fails is skipped for a while: until its quota resets
+  after a 429 (`Retry-After` / rate-limit headers), 30 s after an outage, 10 min after a rejected
+  key or request. A call that would not fit a provider's remaining per-minute token budget skips
+  it at once. The last provider is always tried.
+- Only free providers are supported: Groq's free plan has no expiry date, and Ollama runs
+  locally. Paid or trial-credit providers are deliberately left out.
+- Only text reaches a cloud provider: the question, the evidence excerpts and any maintenance
+  history in the prompt. Uploaded photos are used for retrieval only. Check that the provider's
+  terms suit your data before enabling it; the default chain (`ollama`) keeps everything local.
+- The model-call budget, the query deadline, the untrusted-data delimiters and the citation check
+  apply to every provider. `/metrics` counts calls per provider and outcome
+  (`gridsight_model_calls_total`), and each question's audit record lists the providers that
+  answered (`model_providers`).
+- The answer instructions were tuned on llama3.2:3b: run `uv run gridsight evaluate` with the
+  new chain before relying on it.
+
+### Tracing with LangSmith (optional)
+
+Each question can be traced to [LangSmith](https://smith.langchain.com): the LangGraph run
+(`gridsight_question`) with one child run per node (guard, router, retrieve, generate,
+verify, ...) and the model call as an LLM run (`model_generate`) holding the full prompt.
+
+```
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=...       # https://smith.langchain.com/settings
+LANGSMITH_PROJECT=gridsight
+```
+
+- Tracing is off by default. When it is on, the question, the evidence excerpts, the
+  maintenance history in the prompt and the answer leave this machine, whatever `LLM_CHAIN` is.
+  `LANGSMITH_HIDE_CONTENT=true` sends only the run tree, timings and errors.
+- Approval tokens (and any field named like a secret) are replaced by `[REDACTED]`, and
+  uploaded photos by their size, before anything is sent.
+- Tracing is scoped to each question with GridSight's own client. With tracing off, a
+  `LANGSMITH_TRACING` variable set elsewhere in the process cannot turn LangSmith's default
+  client, which redacts nothing, back on.
 
 ## Security
 
@@ -123,6 +177,10 @@ $env:MCP_SESSION_TOKEN = "<token>"; npx @modelcontextprotocol/inspector uv run g
 
 On every push, CI runs these checks:
 
+- ruff, mypy (strict) and the unit tests;
+- the integration tests against real PostgreSQL, Qdrant and MinIO services, on a reference
+  manual the suite generates (`tests/integration/reference_manual.py`), since the knowledge-base
+  PDFs are not versioned;
 - gitleaks secret scan over the full history;
 - pip-audit on the dependencies;
 - bandit static analysis (reviewed exceptions are marked `# nosec` with their reason);
@@ -133,6 +191,6 @@ On every push, CI runs these checks:
 - The application and MLflow connect to PostgreSQL as the database owner. Separate
   least-privilege roles (application: DML only; migrations: DDL; MLflow: its own database)
   remain to be set up.
-- The safety guards against equipment commands are deterministic regexes (French and English).
+- The safety guards against equipment commands are deterministic regexes (English).
   They are a second line of defence, since GridSight has no write path to equipment, but they
   have not been red-teamed (e.g. with promptfoo or garak).

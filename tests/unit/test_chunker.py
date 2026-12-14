@@ -20,9 +20,9 @@ def test_clean_text() -> None:
 def test_split_long_paragraph() -> None:
     chunker = DocumentChunker(max_chars_per_chunk=100)
     long_text = (
-        "Premiere phrase complete du paragraphe. "
-        "Deuxieme phrase qui ajoute des details importants sur le module PV. "
-        "Troisieme phrase qui depasse la limite fixee pour le decoupage."
+        "First complete sentence of the paragraph. "
+        "Second sentence that adds important details about the PV module. "
+        "Third sentence that goes past the limit set for the split."
     )
     chunk = ExtractedChunk(
         element_id="P01-PARA-01",

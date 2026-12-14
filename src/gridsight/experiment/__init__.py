@@ -1,1 +1,1 @@
-"""Milestone M4 — Reranker fine-tuning and triplet experimentation."""
+"""Reranker experimentation: triplet generation, fine-tuning, ablation and promotion."""

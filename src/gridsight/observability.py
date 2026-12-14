@@ -78,6 +78,13 @@ class Metrics:
                     {"valid": str(citations_valid).lower()},
                 )
 
+    def observe_model_call(self, provider: str, outcome: str, seconds: float | None = None) -> None:
+        """One generation attempt: outcome is answered, failed or skipped_budget."""
+        with self._lock:
+            self._inc("gridsight_model_calls_total", {"provider": provider, "outcome": outcome})
+            if seconds is not None:
+                self._observe("gridsight_model_call_seconds", {"provider": provider}, seconds)
+
     def render(self) -> str:
         def fmt(labels: tuple[tuple[str, str], ...], extra: str = "") -> str:
             parts = [f'{k}="{v}"' for k, v in labels]

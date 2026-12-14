@@ -12,13 +12,13 @@ from gridsight.security.approval import (
 
 
 def test_compute_content_hash_deterministic():
-    h1 = compute_content_hash("PV-SITE-01", "Titre A", "Description 1")
-    h2 = compute_content_hash("pv-site-01", "Titre A", "Description 1")
+    h1 = compute_content_hash("PV-SITE-01", "Title A", "Description 1")
+    h2 = compute_content_hash("pv-site-01", "Title A", "Description 1")
     assert h1 == h2
     assert len(h1) == 64
 
     # Any change modifies hash
-    h3 = compute_content_hash("PV-SITE-01", "Titre B", "Description 1")
+    h3 = compute_content_hash("PV-SITE-01", "Title B", "Description 1")
     assert h1 != h3
 
 

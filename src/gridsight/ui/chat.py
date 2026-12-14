@@ -6,8 +6,6 @@ and buttons are rebuilt identically on every rerun.
 
 from __future__ import annotations
 
-import re
-import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -15,17 +13,13 @@ import streamlit as st
 
 from gridsight.ui import common as c
 from gridsight.ui import jobs
-from gridsight.ui.api_client import ApiError
-from gridsight.ui.registry import split_description
+from gridsight.ui.evidence import render_sources, render_verification, with_citation_pills
+from gridsight.ui.ticket_approval import draft_from_answer, render_ticket
 
 if TYPE_CHECKING:
     from gridsight.security.auth import Principal
 
 ASSISTANT_AVATAR = ":material/dns:"
-CITATION_RE = re.compile(
-    r"\[DOC:\s*(?P<doc>[^\]\s]+)\s+REV:\s*(?P<rev>[^\]\s]+)\s+"
-    r"PAGE:\s*(?P<page>\d+)\s+ELEM:\s*(?P<elem>[^\]\s]+)\]"
-)
 
 # kind -> (badge label, material icon, badge colour)
 BadgeColor = Literal["gray", "orange"]
@@ -40,15 +34,15 @@ ROUTES: dict[str, tuple[str, str, BadgeColor]] = {
     "stopped": ("Stopped", ":material/stop_circle:", "gray"),
 }
 
-# French quick replies (they are sent as prompts).
+# Quick replies (they are sent as prompts).
 CLARIFY_REPLIES: tuple[str, ...] = (
-    "Un défaut est visible sur une image EL",
-    "Un point chaud apparaît en thermographie",
-    "La production a chuté",
+    "A defect is visible on an EL image",
+    "A hotspot shows up in thermography",
+    "The energy yield has dropped",
 )
 NO_EVIDENCE_REPLIES: dict[str, str] = {
-    "Défauts visibles en électroluminescence": c.DEFAULT_SAMPLE_QUERY,
-    "Dégradation induite par potentiel (PID)": c.SAMPLE_QUERIES[1][2],
+    "Defects visible in electroluminescence": c.DEFAULT_SAMPLE_QUERY,
+    "Potential induced degradation (PID)": c.SAMPLE_QUERIES[1][2],
 }
 
 
@@ -72,36 +66,6 @@ def kind_of(msg: dict[str, Any]) -> str:
     if intent == "ticket_draft" or (intent is None and result.get("pending_approval")):
         return "ticket"
     return "answer" if result.get("evidence") else "none"
-
-
-def _citations(answer: str) -> list[str]:
-    seen: list[str] = []
-    for m in CITATION_RE.finditer(answer):
-        if m.group(0) not in seen:
-            seen.append(m.group(0))
-    return seen
-
-
-def with_citation_pills(answer: str, evidence: list[dict[str, Any]], msg_index: int = 0) -> str:
-    """Each full citation becomes a small emerald chip ``n · p.42`` (markdown badge).
-
-    The number is the source card's number when the cited element is among the sources; such a
-    chip links to ``#src-<msg>-<n>``, an anchor inside that card's evidence, so a click scrolls to
-    the card and the browser opens its <details>. No raw HTML is produced: the answer is rendered
-    by st.markdown without unsafe_allow_html.
-    """
-    index = {e["element_id"]: i + 1 for i, e in enumerate(evidence)}
-    extra: dict[str, int] = {}
-
-    def pill(m: re.Match[str]) -> str:
-        elem = m.group("elem")
-        badge = f":green-badge[{index.get(elem, 0)} · p.{m.group('page')}]"
-        if elem in index:
-            return f" [{badge}](#src-{msg_index}-{index[elem]})"
-        n = extra.setdefault(elem, len(evidence) + len(extra) + 1)
-        return f" :green-badge[{n} · p.{m.group('page')}]"
-
-    return CITATION_RE.sub(pill, answer)
 
 
 def trace_label(msg: dict[str, Any]) -> str:
@@ -187,173 +151,6 @@ def _trace_html(msg: dict[str, Any]) -> str:
     return f'<ul class="md-tl">{rows}</ul>'
 
 
-# ------------------------------------------------------------------------------ tickets
-
-
-def _propose(msg: dict[str, Any], equipment_id: str, title: str, description: str) -> None:
-    try:
-        proposal = c.api().propose_ticket(equipment_id, title, description)
-    except ApiError as exc:
-        if exc.status == 401:
-            c._show_api_error(exc, "Ticket not drafted")
-        msg["ticket"] = {"state": "error", "error": c.describe_api_error(exc, "Ticket not drafted")}
-        return
-    msg["ticket"] = {
-        "approval_id": proposal["approval_id"],
-        "token": proposal["approval_token"],
-        "title": title,
-        "description": description,
-        "equipment_id": equipment_id,
-        "expires_at": time.time()
-        + float(proposal.get("expires_in_seconds", c.APPROVAL_TTL_SECONDS)),
-        "state": "pending",
-    }
-
-
-def _draft_from_answer(msg: dict[str, Any]) -> None:
-    """Step 1 of the two-step approval, from an answer: a proposal bound to this content."""
-    equipment_id = msg["equipment_id"]
-    question = msg.get("question", "").strip() or "Inspection photo"
-    refs = _citations((msg.get("result") or {}).get("answer", ""))
-    title = f"{equipment_id} : {question}"[:200]
-    description = f"Demande du technicien : {question}"
-    if refs:
-        description += "\n\nRéférences : " + " ".join(refs)
-    _propose(msg, equipment_id, title, description[:5000])
-
-
-def _approve(ticket: dict[str, Any]) -> None:
-    """Step 2: the explicit confirmation, consuming the single-use approval."""
-    try:
-        res = c.api().create_ticket(
-            ticket["equipment_id"],
-            ticket["title"],
-            ticket["description"],
-            ticket["approval_id"],
-            ticket["token"],
-        )
-    except ApiError as exc:
-        if exc.status == 401:
-            c._show_api_error(exc, "Ticket not created")
-        ticket.update(state="error", error=c.describe_api_error(exc, "Ticket not created"))
-        return
-    if res.get("status_code") == "created":
-        ticket.update(state="created", id=res.get("id"))
-    elif res.get("status_code") == "already_exists":
-        ticket.update(state="dupe", id=res.get("id"))
-    else:
-        ticket.update(state="error", error=f"Ticket not created: {res.get('error')}")
-
-
-def _approval_body(ticket: dict[str, Any], left: int) -> str:
-    """The draft, laid out to read at a glance: status and countdown, the title, a quiet meta
-    line, the request, then the manual references as chips. Every value is escaped."""
-    equipment = str(ticket["equipment_id"])
-    title = str(ticket["title"])
-    shown_title = re.sub(rf"^{re.escape(equipment)}\s*:\s*", "", title) or title
-    body_text, refs = split_description(str(ticket["description"]))
-    request = body_text.split(":", 1)[-1].strip() if ":" in body_text else body_text
-    body = (
-        f'<p class="md-ap-desc">{c.esc(body_text)}</p>'
-        if body_text and request not in shown_title
-        else ""
-    )
-    chips = "".join(
-        f'<span class="md-tk-ref" title="{c.esc(m.group(0))}">'
-        f"p.{c.esc(m['page'])} · {c.esc(m['elem'])}</span>"
-        for m in refs
-    )
-    return (
-        '<div class="md-ap-head">'
-        f'<span class="md-ap-st">{c.dot("w")}Ticket draft · needs your approval</span>'
-        f'<span class="md-ap-time">{left // 60}:{left % 60:02d} left</span></div>'
-        f'<div class="md-ap-title">{c.esc(shown_title)}</div>'
-        f'<div class="md-ap-meta">{c.esc(equipment)} · single use · bound to you and this text</div>'
-        + body
-        + (f'<div class="md-tk-refs"><span>sources</span>{chips}</div>' if chips else "")
-    )
-
-
-@st.fragment(run_every=1)
-def _approval_card(i: int, conv_id: str) -> None:
-    """Amber approval card with a live 5-minute countdown (only this fragment reruns)."""
-    if st.session_state.get("conversation_id") != conv_id or i >= len(c.messages()):
-        return
-    ticket = c.messages()[i].get("ticket") or {}
-    if ticket.get("state") != "pending":
-        return
-    left = c.seconds_left(ticket)
-    if left == 0:
-        ticket["state"] = "expired"
-        st.rerun()
-    with st.container(border=True, key=f"approval_{i}"):
-        st.markdown(_approval_body(ticket, left), unsafe_allow_html=True)
-        with st.container(
-            key=f"apacts_{i}", horizontal=True, vertical_alignment="center", gap="small"
-        ):
-            approve = st.button(
-                "Approve and create", type="primary", key=f"approve_{i}", icon=":material/check:"
-            )
-            discard = st.button("Discard", type="tertiary", key=f"discard_{i}")
-            approval_id = str(ticket["approval_id"])
-            st.markdown(
-                f'<div class="md-ap-id" title="approval {c.esc(approval_id)}">'
-                f"approval {c.esc(approval_id[:8])}</div>",
-                unsafe_allow_html=True,
-            )
-    if approve:
-        _approve(ticket)
-        st.rerun()
-    if discard:
-        ticket["state"] = "discarded"
-        st.rerun()
-
-
-def render_ticket(i: int, msg: dict[str, Any], user: Principal) -> None:
-    ticket = msg.get("ticket")
-    if not ticket:
-        return
-    state = ticket["state"]
-    if state == "pending":
-        _approval_card(i, st.session_state.get("conversation_id", ""))
-    elif state == "created":
-        c.card(
-            "ok",
-            f"{c.dot('g')}<b>Ticket {c.esc(str(ticket.get('id', '')))} created</b>"
-            '<span class="md-t md-tg">approval consumed</span>',
-            '<div class="md-kv">'
-            f"<span>equipment</span><b>{c.esc(ticket['equipment_id'])}</b>"
-            f"<span>title</span><p>{c.esc(ticket['title'])}</p></div>",
-        )
-    elif state == "dupe":
-        ticket_id = str(ticket.get("id", ""))
-        with st.container(key=f"dupe_{i}", horizontal=True, vertical_alignment="center"):
-            st.markdown(
-                f'<div class="md-ap-st">{c.dot("w")}Already open</div>'
-                '<div class="md-dupe-title">An identical open ticket already exists</div>'
-                f'<div class="md-ap-meta" title="ticket {c.esc(ticket_id)}">'
-                f"Nothing new was created · ticket {c.esc(ticket_id[:8])}</div>",
-                unsafe_allow_html=True,
-            )
-            st.page_link("views/tickets.py", label="Open tickets", icon=":material/arrow_forward:")
-    elif state == "discarded":
-        c.card("neutral", "Draft discarded. Nothing was written.")
-    else:  # expired or error
-        text = (
-            "This approval expired. Nothing was written."
-            if state == "expired"
-            else str(ticket.get("error", "Ticket not created."))
-        )
-        c.card("neutral", c.esc(text))
-        if (
-            "title" in ticket
-            and user.can(ticket["equipment_id"], "ticket_create")
-            and st.button("Draft again", key=f"redraft_{i}", icon=":material/refresh:")
-        ):
-            _propose(msg, ticket["equipment_id"], ticket["title"], ticket["description"])
-            st.rerun()
-
-
 # ------------------------------------------------------------------------------ messages
 
 
@@ -366,94 +163,6 @@ def _quick_reply(widget_key: str) -> None:
     if value:
         st.session_state["pending_prompt"] = value
         st.session_state[widget_key] = None
-
-
-def _source_card(i: int, n: int, el: dict[str, Any]) -> str:
-    """A native <details> card: the browser expands it in place, without a Streamlit rerun.
-
-    Cards of one answer share a ``name``, so opening one closes the others (accordion).
-    Every API value is escaped.
-    """
-    channel = c.MATCH_TYPE_LABELS.get(el.get("match_type", ""), el.get("match_type", ""))
-    plain = re.sub(r"[*_`#|>]+", " ", el.get("content_text", ""))
-    snippet = " ".join(plain.split())[:80] or el["element_id"]
-    doc, page, elem = el["document_id"], str(el["page_number"]), el["element_id"]
-    figure = (
-        f'<p class="md-src-fig">{c.dot("g")}figure {n} is shown below the sources</p>'
-        if el.get("has_asset")
-        else ""
-    )
-    return (
-        f'<details class="md-src" name="src-{i}">'
-        f'<summary><span class="md-n"><i>{n}</i>{c.esc(channel)}</span>'
-        f"<b>{c.esc(snippet)}</b><small>{c.esc(doc)} · p.{c.esc(page)}</small></summary>"
-        # the jump marker sits outside .md-src-body (whose slide-in transform would make it the
-        # marker's reference box) but still inside <details>, so the browser opens the card
-        f'<span class="md-src-anchor" id="src-{i}-{n}"></span>'
-        f'<div class="md-src-body"><div class="md-cite">[DOC: {c.esc(doc)} · PAGE: {c.esc(page)}'
-        f" · ELEM: {c.esc(elem)}]</div>"
-        f'<div class="md-excerpt">{c.esc(el.get("content_text", ""))}</div>{figure}</div>'
-        "</details>"
-    )
-
-
-def _sources(i: int, evidence: list[dict[str, Any]]) -> None:
-    cards = "".join(_source_card(i, n, el) for n, el in enumerate(evidence, start=1))
-    st.markdown(f'<div class="md-srcs">{cards}</div>', unsafe_allow_html=True)
-    for n, el in enumerate(evidence, start=1):
-        if el.get("has_asset"):
-            _figure(i, n, el)
-
-
-def _figure(i: int, n: int, el: dict[str, Any]) -> None:
-    """A cited figure shown in the thread (through the API, which checks access)."""
-    data, err = c.figure_bytes(el["document_id"], el["element_id"])
-    with st.container(key=f"fig_{i}_{n}"):
-        if data is None:
-            c.card("neutral", "Figure unavailable", c.esc(err or ""))
-            return
-        st.image(data, width="stretch")
-        st.markdown(
-            f'<div class="md-figcap"><span><i>{n}</i>{c.esc(el["element_id"])} · '
-            f"{c.esc(el['document_id'])} · page {c.esc(str(el['page_number']))}</span>"
-            "<span>reference from the manual</span></div>",
-            unsafe_allow_html=True,
-        )
-
-
-def _verified_card(report: dict[str, Any] | None) -> None:
-    if not report:
-        return
-    total = report["total_citations"]
-    if total == 0:
-        c.card(
-            "neutral",
-            "No citations in this answer",
-            "Nothing in it is tied to a page of the manuals: check it before acting on it.",
-        )
-    elif report["is_valid"]:
-        c.card(
-            "ok",
-            f'<span class="md-shield"></span><b>{total} citation{"s" if total != 1 else ""} '
-            "verified</b>",
-            "Each points to a real element on the right page of the active revision.",
-        )
-    else:
-        issues = "".join(
-            f"<li><code>{c.esc(str(x.get('citation', '')))}</code> "
-            f"{c.esc(str(x.get('status', '')))} · {c.esc(str(x.get('details', '')))}</li>"
-            for x in report.get("invalid_citations", [])
-        ) + "".join(
-            f"<li>code <code>{c.esc(str(x.get('code', '')))}</code> in "
-            f"<code>{c.esc(str(x.get('citation', '')))}</code> · {c.esc(str(x.get('reason', '')))}</li>"
-            for x in report.get("unsupported_claims", [])
-        )
-        c.card(
-            "warm",
-            f"{c.dot('w')}<b>{report['valid_count']} of {total} citations verified</b>",
-            "Some citations or technical claims could not be matched to the active revision."
-            + (f'<ul class="md-issues">{issues}</ul>' if issues else ""),
-        )
 
 
 def _action_bar(i: int, msg: dict[str, Any], user: Principal) -> None:
@@ -469,7 +178,7 @@ def _action_bar(i: int, msg: dict[str, Any], user: Principal) -> None:
             icon=":material/confirmation_number:",
             type="secondary",
         ):
-            _draft_from_answer(msg)
+            draft_from_answer(msg)
             st.rerun()
 
 
@@ -507,6 +216,10 @@ def render_assistant(i: int, msg: dict[str, Any], user: Principal) -> None:
                 c.esc(result.get("answer", "")),
                 f"rule · {c.esc(result.get('refusal_reason', '') or 'safety guard')}",
             )
+        elif kind == "clarify" and result.get("clarify_reason") == "equipment":
+            # Defect quick replies do not answer "which equipment?": point at the picker.
+            st.markdown(result.get("answer", ""))
+            st.caption(":material/dns: Pick the equipment below the conversation, then ask again.")
         elif kind == "clarify":
             st.markdown(result.get("answer", ""))
             st.pills(
@@ -540,9 +253,9 @@ def render_assistant(i: int, msg: dict[str, Any], user: Principal) -> None:
                     "not a diagnosis of your photo."
                 )
             st.markdown(with_citation_pills(result.get("answer", ""), evidence, i))
-            _verified_card(result.get("citation_report"))
+            render_verification(result.get("citation_report"))
             if evidence:
-                _sources(i, evidence)
+                render_sources(i, evidence)
             if kind == "history":
                 st.page_link(
                     "views/history.py", label="Open the full history", icon=":material/history:"
@@ -658,7 +371,7 @@ def render_page() -> None:
     conv_id = st.session_state.get("conversation_id")
     busy = jobs.running(conv_id) is not None
     submitted = st.chat_input(
-        "Writing the answer…" if busy else "Posez votre question sur l'équipement…",
+        "Writing the answer…" if busy else "Ask a question about the equipment…",
         accept_file="multiple",
         file_type=list(c.ALLOWED_IMAGE_EXTENSIONS),
         key="composer",

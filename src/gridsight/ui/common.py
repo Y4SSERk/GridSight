@@ -44,27 +44,27 @@ MAX_IMAGE_SIZE_BYTES = 8 * 1024 * 1024  # the API's limit per image
 MAX_IMAGES = 3  # the API's limit per question
 APPROVAL_TTL_SECONDS = 300  # validity of a ticket approval, set by the API
 
-# (icon, title in English, prompt in French) for the empty-state suggestion cards.
+# (icon, title, prompt) for the empty-state suggestion cards.
 SAMPLE_QUERIES: tuple[tuple[str, str, str], ...] = (
     (
         ":material/warning:",
         "Diagnose a defect",
-        "Comment identifier une microfissure sur une image d'électroluminescence ?",
+        "How do I identify a microcrack on an electroluminescence image?",
     ),
     (
         ":material/solar_power:",
         "Explore failure modes",
-        "Quelles sont les causes de la dégradation induite par potentiel (PID) ?",
+        "What causes potential induced degradation (PID)?",
     ),
     (
         ":material/history:",
         "Check intervention history",
-        "Montre l'historique des interventions sur cet équipement.",
+        "Show the maintenance history of this equipment.",
     ),
     (
         ":material/confirmation_number:",
         "Prepare a ticket",
-        "Prépare un ticket pour inspecter un module présentant un point chaud.",
+        "Create a ticket to inspect a module with a hotspot.",
     ),
 )
 DEFAULT_SAMPLE_QUERY = SAMPLE_QUERIES[0][2]
@@ -75,20 +75,6 @@ MATCH_TYPE_LABELS: dict[str, str] = {
     "dense_text": "semantic",
     "visual": "figure",
     "reranked": "merged",
-}
-
-HISTORY_FIELD_LABELS: dict[str, str] = {
-    "ticket_id": "Reference",
-    "event_date": "Date",
-    "observation": "Intervention report",
-    "status": "Status",
-    "equipment_id": "Equipment",
-    "citation": "Citation",
-    "id": "Ticket",
-    "title": "Title",
-    "description": "Description",
-    "created_at": "Created",
-    "created_by": "Created by",
 }
 
 SERVICE_LABELS: tuple[tuple[str, str, bool], ...] = (
@@ -135,7 +121,7 @@ def describe_api_error(exc: ApiError, action: str) -> str:
     return f"{action}: {exc.detail}"
 
 
-def _show_api_error(exc: ApiError, action: str) -> None:
+def show_api_error(exc: ApiError, action: str) -> None:
     """Explain a failed API call; an expired session sends the user back to the login page."""
     if exc.status == 401:
         end_session()
@@ -196,7 +182,7 @@ def platform_status() -> dict[str, Any] | None:
     try:
         return cached_platform_status(api(), st.session_state.get("session_token"))
     except ApiError as exc:
-        _show_api_error(exc, "Platform status unavailable")
+        show_api_error(exc, "Platform status unavailable")
         return None
 
 
@@ -331,19 +317,6 @@ def pending_tickets() -> list[tuple[str, dict[str, Any]]]:
 # ------------------------------------------------------------------------------ images
 
 
-def load_visual_asset_bytes(
-    api: ApiClient, document_id: str, element_id: str
-) -> tuple[bytes | None, str | None]:
-    """A figure through the API (which checks the user may see it). Returns (bytes, error)."""
-    try:
-        data = api.asset_image(document_id, element_id)
-    except ApiError as exc:
-        return None, f"Figure unavailable for {element_id}: {exc.detail}"
-    if not data:
-        return None, f"Figure is empty for {element_id}."
-    return data, None
-
-
 # `token` is only a cache key: it keeps each user's cached data apart. It must not be
 # renamed `_token`, because Streamlit does not hash arguments starting with `_`.
 @st.cache_data(ttl=300, show_spinner=False, max_entries=64)
@@ -363,7 +336,7 @@ def figure_bytes(document_id: str, element_id: str) -> tuple[bytes | None, str |
         data = _cached_asset(api(), st.session_state.get("session_token"), document_id, element_id)
     except ApiError as exc:
         if exc.status == 401:
-            _show_api_error(exc, "Figure unavailable")
+            show_api_error(exc, "Figure unavailable")
         return None, f"Figure unavailable for {element_id}: {exc.detail}"
     if not data:
         return None, f"Figure is empty for {element_id}."
@@ -415,11 +388,6 @@ def validate_uploaded_images(
         valid_images.append((filename, raw_bytes))
 
     return valid_images, errors
-
-
-def format_table_data(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Translate dictionary keys for tabular display."""
-    return [{HISTORY_FIELD_LABELS.get(k, k): v for k, v in r.items()} for r in records]
 
 
 # ------------------------------------------------------------------------------ markup

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import warnings
 from functools import lru_cache
 from typing import Any, Protocol
 
@@ -14,7 +13,7 @@ from gridsight.inference import model_slot
 
 logger = logging.getLogger(__name__)
 
-_LORA_PROBE = "Schéma de câblage d'un onduleur"
+_LORA_PROBE = "Wiring diagram of an inverter"
 
 
 def _lora_layers(model: Any) -> list[Any]:
@@ -129,26 +128,14 @@ def _check_ram(min_free_gib: float = 1.0) -> None:
     typically ranges between 1.5 and 3.0 GiB. Models are loaded lazily on demand
     (~1.1 GiB for BGE-M3 text encoder, ~1.2 GiB for Jina CLIP v2 visual encoder).
     We require >=1.0 GiB free memory per lazy loading stage to avoid triggering OOM.
-
-    If psutil is not installed the guard is skipped with an explicit warning so
-    the developer is not silently left without protection.
     """
-    try:
-        import psutil
+    import psutil
 
-        free_gib = psutil.virtual_memory().available / (1024**3)
-        if free_gib < min_free_gib:
-            raise RuntimeError(
-                f"Insufficient free RAM ({free_gib:.1f} GiB). "
-                f"Loading the models requires >={min_free_gib:.1f} GiB free memory on CPU."
-            )
-    except ImportError:
-        warnings.warn(
-            "psutil is not installed — RAM guard is disabled. "
-            "Each model needs >=1.0 GiB free RAM on CPU. "
-            "Install psutil to enable automatic enforcement: pip install psutil",
-            RuntimeWarning,
-            stacklevel=3,
+    free_gib = psutil.virtual_memory().available / (1024**3)
+    if free_gib < min_free_gib:
+        raise RuntimeError(
+            f"Insufficient free RAM ({free_gib:.1f} GiB). "
+            f"Loading the models requires >={min_free_gib:.1f} GiB free memory on CPU."
         )
 
 
@@ -208,17 +195,18 @@ class SentenceTransformerEmbeddingService:
         """Load Jina CLIP and merge its text-task adapter if that leaves the vectors unchanged."""
         from sentence_transformers import SentenceTransformer
 
-        model = SentenceTransformer(
-            self.visual_model_name, revision=self.visual_revision, trust_remote_code=True
-        )
+        def load() -> Any:
+            return SentenceTransformer(
+                self.visual_model_name, revision=self.visual_revision, trust_remote_code=True
+            )
+
+        model = load()
         before = model.encode([_LORA_PROBE], normalize_embeddings=True)[0]
         try:
             merged = merge_task_lora(model)
         except Exception:
             logger.exception("Jina text LoRA merge failed; reloading the unmerged model")
-            return SentenceTransformer(
-                self.visual_model_name, revision=self.visual_revision, trust_remote_code=True
-            )
+            return load()
         if not merged:
             return model
         after = model.encode([_LORA_PROBE], normalize_embeddings=True)[0]
@@ -228,9 +216,7 @@ class SentenceTransformerEmbeddingService:
                 "Jina text LoRA merge changed the vectors (cosine %.6f); reloading unmerged",
                 similarity,
             )
-            return SentenceTransformer(
-                self.visual_model_name, revision=self.visual_revision, trust_remote_code=True
-            )
+            return load()
         logger.info("Jina text LoRA merged once at load (probe cosine %.6f)", similarity)
         return model
 

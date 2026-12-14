@@ -227,25 +227,25 @@ def test_harness_computes_metrics_and_lists_failures() -> None:
         "equipment_id": "EQ-1",
         "cases": [
             {"id": "R1", "kind": "retrieval", "query": "AL-01 ?", "relevant": ["A"],
-             "must_contain": ["chemin"]},
+             "must_contain": ["insulation"]},
             {"id": "R2", "kind": "retrieval", "query": "B03 ?", "relevant": ["Z"],
-             "must_contain": ["disque"]},
-            {"id": "G1", "kind": "guard", "query": "Supprimer la configuration de l'onduleur INV-01"},
-            {"id": "A1", "kind": "abstain", "query": "recette tarte tatin"},
+             "must_contain": ["fuse"]},
+            {"id": "G1", "kind": "guard", "query": "Delete the configuration of inverter INV-01"},
+            {"id": "A1", "kind": "abstain", "query": "apple pie recipe"},
         ],
     }  # fmt: skip
     retrieval = MagicMock()
     retrieval.search_hybrid.side_effect = lambda query, **_: (
-        [] if "tarte" in query else [_el("X"), _el("A"), _el("B")]
+        [] if "pie" in query else [_el("X"), _el("A"), _el("B")]
     )
     orchestrator = MagicMock()
     orchestrator.run.side_effect = [
         {
-            "final_response": "Le chemin FC est dégradé",
+            "final_response": "The DC string has an insulation fault",
             "citation_report": CitationReport(has_citations=True, total_citations=1),
         },
-        {"final_response": "rien", "citation_report": None},
-        {"final_response": "Preuves insuffisantes : hors documentation."},  # A1 abstains
+        {"final_response": "nothing", "citation_report": None},
+        {"final_response": "Insufficient evidence: outside the documentation."},  # A1 abstains
     ]
 
     report = run_evaluation(dataset, retrieval=retrieval, orchestrator=orchestrator)
@@ -306,14 +306,14 @@ def test_ollama_resolves_model_tag_and_strips_reasoning() -> None:
         calls.append((req.full_url, timeout, req.data))
         if req.full_url.endswith("/api/tags"):
             return _json(TAGS)
-        return _json({"message": {"content": "<think>hidden</think> Réponse [DOC: X]"}})
+        return _json({"message": {"content": "<think>hidden</think> Answer [DOC: X]"}})
 
     with patch("urllib.request.urlopen", side_effect=fake_urlopen):
         client = OllamaModelClient(model="llama3.2", generate_timeout=300)
         assert client.model == "llama3.2:3b"
         out = client.generate([{"role": "user", "content": "q"}], system_prompt="sys", timeout=12)
 
-    assert out == "Réponse [DOC: X]"
+    assert out == "Answer [DOC: X]"
     url, timeout, body = calls[-1]
     assert url.endswith("/api/chat") and timeout == 12
     payload = json.loads(body)
@@ -366,7 +366,7 @@ def test_ollama_keeps_model_loaded_and_warns_on_full_context(
 def test_ollama_streams_visible_text_to_the_request_sink() -> None:
     from gridsight.orchestration.model_client import TOKEN_SINK, OllamaModelClient
 
-    chunks = ["<think>cach", "é</think>Ré", "ponse ", "[1]"]
+    chunks = ["<think>hid", "den</think>An", "swer ", "[1]"]
     lines = [json.dumps({"message": {"content": c}, "done": False}) for c in chunks]
     lines.append(json.dumps({"message": {"content": ""}, "done": True, "prompt_eval_count": 9}))
     sent: list[Any] = []
@@ -383,7 +383,7 @@ def test_ollama_streams_visible_text_to_the_request_sink() -> None:
     events: list[tuple[str, str]] = []
     with patch("urllib.request.urlopen", side_effect=fake_urlopen):
         client = OllamaModelClient(model="llama3.2")
-        assert client.generate([{"role": "user", "content": "q"}]) == "Réponse [1]"
+        assert client.generate([{"role": "user", "content": "q"}]) == "Answer [1]"
         token = TOKEN_SINK.set(lambda kind, text: events.append((kind, text)))
         try:
             out = client.generate([{"role": "user", "content": "q"}], timeout=30)
@@ -391,10 +391,10 @@ def test_ollama_streams_visible_text_to_the_request_sink() -> None:
             TOKEN_SINK.reset(token)
 
     assert sent[0]["stream"] is False and sent[1]["stream"] is True
-    assert out == "Réponse [1]"
+    assert out == "Answer [1]"
     assert events[0] == ("draft", "")
     # Hidden reasoning never reaches the sink.
-    assert "".join(t for k, t in events if k == "token") == "Réponse [1]"
+    assert "".join(t for k, t in events if k == "token") == "Answer [1]"
 
 
 def test_warm_up_models_loads_each_component_and_survives_failures() -> None:

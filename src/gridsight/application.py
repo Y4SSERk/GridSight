@@ -19,6 +19,7 @@ from gridsight.inference import QUERY_CANCEL
 from gridsight.mcp.server import MaintenanceMCPService
 from gridsight.observability import METRICS
 from gridsight.orchestration.graph import WorkflowOrchestrator
+from gridsight.orchestration.model_chain import MODEL_PROVIDERS
 from gridsight.orchestration.model_client import TOKEN_SINK
 from gridsight.security.approval import ApprovalManager
 from gridsight.security.auth import AuthError, AuthService, audit
@@ -109,15 +110,20 @@ def ask(
     imgs = [i for i in (images or []) if i]
 
     start = time.perf_counter()
-    state = svc.orchestrator.run(
-        query=question,
-        user_id=user.user_id,
-        access_groups=user.access_groups,
-        equipment_id=eq_id,
-        equipment_permissions=user.equipment_permissions.get(eq_id, []),
-        images=imgs,
-        document_ids=document_ids or None,
-    )
+    providers: list[str] = []  # filled by the model chain: which provider wrote each draft
+    providers_token = MODEL_PROVIDERS.set(providers)
+    try:
+        state = svc.orchestrator.run(
+            query=question,
+            user_id=user.user_id,
+            access_groups=user.access_groups,
+            equipment_id=eq_id,
+            equipment_permissions=user.equipment_permissions.get(eq_id, []),
+            images=imgs,
+            document_ids=document_ids or None,
+        )
+    finally:
+        MODEL_PROVIDERS.reset(providers_token)
     elapsed = time.perf_counter() - start
     report = state.get("citation_report")
     intent = state.get("intent")
@@ -143,6 +149,7 @@ def ask(
                 "images": len(imgs),
                 "evidence": len(state.get("retrieved_evidence", [])),
                 "generation_failed": bool(state.get("generation_failed")),
+                "model_providers": providers,
                 "cancelled": cancelled,
                 "duration_ms": round(elapsed * 1000),
             },

@@ -1,7 +1,7 @@
 """3-way retrieval ablation experiment: no reranker vs pretrained vs fine-tuned.
 
-Evaluates retrieval quality on the held-out test split triplets, measuring
-MRR@3, Hit@1, and Hit@3, and logs all results to MLflow.
+Evaluates retrieval quality on the held-out test split triplets (MRR@3/@10, Hit@1/@3,
+Recall@5, nDCG@5) and, optionally, logs the results to MLflow.
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ class AblationCondition:
 
     name: str
     description: str
-    reranker_enabled: bool
 
 
 @dataclass
@@ -106,17 +105,14 @@ ABLATION_CONDITIONS: list[AblationCondition] = [
     AblationCondition(
         name="no_reranker",
         description="Baseline: RRF fusion only, no cross-encoder reranking",
-        reranker_enabled=False,
     ),
     AblationCondition(
         name="pretrained_reranker",
         description="Pretrained BGE-Reranker-v2-m3 (no domain fine-tuning)",
-        reranker_enabled=True,
     ),
     AblationCondition(
         name="finetuned_reranker",
         description="BGE-Reranker-v2-m3 fine-tuned on knowledge-base domain triplets",
-        reranker_enabled=True,
     ),
 ]
 
@@ -163,7 +159,6 @@ class AblationRunner:
 
     def _rerankers(self) -> tuple[dict[str, RerankerService], dict[str, str]]:
         from gridsight.retrieval.reranker import (
-            FineTunedRerankerService,
             NoOpRerankerService,
             SentenceTransformerRerankerService,
         )
@@ -176,8 +171,8 @@ class AblationRunner:
         skipped: dict[str, str] = {}
         ckpt = Path(self.checkpoint_path)
         if ckpt.is_dir() and (ckpt / "config.json").exists():
-            rerankers["finetuned_reranker"] = FineTunedRerankerService(
-                checkpoint_path=self.checkpoint_path, strict=True
+            rerankers["finetuned_reranker"] = SentenceTransformerRerankerService(
+                self.checkpoint_path
             )
         else:
             skipped["finetuned_reranker"] = f"no fine-tuned checkpoint at {self.checkpoint_path}"
@@ -302,7 +297,7 @@ class MLflowExperimentLogger:
         ablation_report: AblationReport,
         experiment_name: str = "gridsight-m4-reranker-ablation",
     ) -> str:
-        """Log a complete M4 experiment run to MLflow.
+        """Log a complete reranker experiment run to MLflow.
 
         Returns the MLflow run ID.
         """
@@ -351,31 +346,26 @@ class MLflowExperimentLogger:
                             "ft_learning_rate": fine_tuning_result.get("learning_rate", 0),
                         }
                     )
-                    mlflow.log_metrics(
-                        {
-                            "ft_best_val_loss": fine_tuning_result.get("best_val_loss", 0),
-                            "ft_final_train_loss": fine_tuning_result.get("final_train_loss", 0),
-                            "ft_duration_seconds": fine_tuning_result.get(
-                                "training_duration_seconds", 0
-                            ),
-                        }
-                    )
+                    ft_metrics = {
+                        "ft_duration_seconds": fine_tuning_result.get(
+                            "training_duration_seconds", 0
+                        ),
+                    }
+                    # No validation split, no score: nothing is logged rather than a fake 0.
+                    if fine_tuning_result.get("best_val_score") is not None:
+                        ft_metrics["ft_best_val_score"] = fine_tuning_result["best_val_score"]
+                    mlflow.log_metrics(ft_metrics)
 
-                    # Per-epoch metrics (val_score from the CERerankingEvaluator callback)
+                    # Per-epoch validation scores (CERerankingEvaluator callback)
                     for m in fine_tuning_result.get("metrics_history", []):
-                        epoch = int(m.get("epoch", 0))
-                        step_metrics: dict[str, float] = {}
-                        for key in (
-                            "train_loss",
-                            "val_loss",
-                            "accuracy",
-                            "val_score",
-                            "best_val_score_so_far",
-                        ):
-                            if key in m:
-                                step_metrics[f"ft_{key}"] = float(m[key])
-                        if step_metrics:
-                            mlflow.log_metrics(step_metrics, step=epoch)
+                        mlflow.log_metrics(
+                            {
+                                f"ft_{key}": float(m[key])
+                                for key in ("val_score", "best_val_score_so_far")
+                                if key in m
+                            },
+                            step=int(m.get("epoch", 0)),
+                        )
 
                 # 3. Log ablation results (all metrics including extended ones)
                 for result in ablation_report.results:

@@ -68,10 +68,6 @@ class DocumentIngestionPipeline:
         self.chunker = chunker or DocumentChunker()
         self.embedder = embedder or get_embedding_service(settings=self.settings)
 
-    @property
-    def _model_id(self) -> str:
-        return self.embedder.model_id
-
     def ingest(
         self,
         pdf_path: str | Path,
@@ -89,8 +85,9 @@ class DocumentIngestionPipeline:
         """Execute two-phase ingestion of a technical PDF manual.
 
         `title`, `equipment_family`, `access_groups` and the bibliographic metadata
-        (`document_type`, `publisher`, `publication_year`, `topic`, `source_url`) default to the values already registered
-        for the document (or to the document ID / empty for a new document).
+        (`document_type`, `publisher`, `publication_year`, `topic`, `source_url`) default to
+        the values already registered for the document (or to the document ID / empty for a
+        new document).
         """
         start_time = time.perf_counter()
         path = Path(pdf_path)
@@ -248,7 +245,7 @@ class DocumentIngestionPipeline:
                 "equipment_type": equipment_family,
                 "content_text": chunk.content_text,
                 "content_hash": chunk.content_hash_sha256,
-                "embedding_model": self._model_id,
+                "embedding_model": self.embedder.model_id,
             }
             if chunk.element_type == ElementType.FIGURE:
                 payload |= {
@@ -325,7 +322,7 @@ class DocumentIngestionPipeline:
             visual_elements=visual_count,
             vector_count=total_vectors,
             minio_assets_verified=int(pdf_ok),
-            embedding_model=self._model_id,
+            embedding_model=self.embedder.model_id,
             errors=errors,
             warnings=warnings,
         )

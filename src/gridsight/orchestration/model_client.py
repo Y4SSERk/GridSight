@@ -131,31 +131,30 @@ class OllamaModelClient:
             m.get("name", "") for m in body.get("models", []) if isinstance(m, dict)
         ]
 
-        # Ollama appends ":latest" if no tag is specified; normalise for comparison.
-        def _normalise(name: str) -> str:
+        if self.model in available:
+            return
+
+        # Ollama appends ":latest" if no tag is specified; compare names without their tag.
+        def _base(name: str) -> str:
             return name.split(":")[0].lower()
 
-        exact_match = next((a for a in available if a == self.model), None)
-        if exact_match:
-            self.model = exact_match
-        else:
-            tag_match = next(
-                (
-                    a
-                    for a in available
-                    if a.startswith(f"{self.model}:") or _normalise(a) == _normalise(self.model)
-                ),
-                None,
+        match = next((a for a in available if _base(a) == _base(self.model)), None)
+        if match is None:
+            raise RuntimeError(
+                f"Ollama model '{self.model}' is not available at {self.base_url}. "
+                f"Available models: {', '.join(available) or '(none)'}. "
+                f"Pull it first: `ollama pull {self.model}`"
             )
-            if tag_match:
-                self.model = tag_match
-            else:
-                names_str = ", ".join(available) if available else "(none)"
-                raise RuntimeError(
-                    f"Ollama model '{self.model}' is not available at {self.base_url}. "
-                    f"Available models: {names_str}. "
-                    f"Pull it first: `ollama pull {self.model}`"
-                )
+        self.model = match
+
+    def _chat_request(self, payload: dict[str, Any]) -> urllib.request.Request:
+        """A POST to Ollama's /api/chat."""
+        return urllib.request.Request(  # noqa: S310 - http(s) URL, checked in __init__
+            f"{self.base_url}/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
 
     def warm_up(self) -> None:
         """Ask Ollama to load the model now (a chat call with no messages only loads it)."""
@@ -165,12 +164,7 @@ class OllamaModelClient:
             "keep_alive": self.keep_alive,
             "options": {"num_ctx": self.num_ctx, **self._thread_option()},
         }
-        req = urllib.request.Request(  # noqa: S310 - http(s) URL, checked in __init__
-            f"{self.base_url}/api/chat",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        req = self._chat_request(payload)
         # B310/S310: the URL is checked to be http(s) (Settings / OllamaModelClient).
         with urllib.request.urlopen(req, timeout=self.generate_timeout) as resp:  # noqa: S310  # nosec B310
             resp.read()
@@ -187,7 +181,6 @@ class OllamaModelClient:
         When a TOKEN_SINK is set for this request, the reply is streamed to it as it is
         written; the return value (the full reply) is the same either way.
         """
-        url = f"{self.base_url}/api/chat"
         formatted_messages: list[dict[str, str]] = []
         if system_prompt:
             formatted_messages.append({"role": "system", "content": system_prompt})
@@ -210,13 +203,7 @@ class OllamaModelClient:
             },
         }
 
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(  # noqa: S310 - http(s) URL, checked in __init__
-            url,
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        req = self._chat_request(payload)
         effective = max(
             1.0, min(self.generate_timeout, timeout) if timeout else self.generate_timeout
         )
@@ -231,7 +218,7 @@ class OllamaModelClient:
         except QueryCancelledError:
             raise  # the user stopped the request: not a model failure
         except Exception as e:
-            raise RuntimeError(f"Ollama generation failed at {url}: {e}") from e
+            raise RuntimeError(f"Ollama generation failed at {req.full_url}: {e}") from e
         self._log_usage(result, num_ctx)
         return _THINK_BLOCK.sub("", content).strip()
 
@@ -306,17 +293,59 @@ class OllamaModelClient:
 
 
 def get_model_client(settings: Settings | None = None) -> ModelClient:
-    """Ollama client for the configured model.
+    """The configured generation chain (LLM_CHAIN), e.g. groq then the local Ollama model.
 
-    Connectivity and model availability are verified at construction: a missing model or an
-    unreachable server raises RuntimeError immediately, never a silent substitute.
+    Ollama's connectivity and model availability are verified at construction: a missing model
+    or an unreachable server raises RuntimeError immediately, never a silent substitute. A cloud
+    provider listed without its API key is left out, with a warning.
     """
+    from gridsight.orchestration.model_chain import ModelChain, OpenAICompatibleClient
+
     cfg = settings or get_settings()
-    return OllamaModelClient(
-        base_url=cfg.ollama_base_url,
-        model=cfg.ollama_model,
-        keep_alive=cfg.ollama_keep_alive,
-        num_ctx=cfg.ollama_num_ctx,
-        num_predict=cfg.ollama_num_predict,
-        num_thread=cfg.ollama_num_thread,
-    )
+    cloud = {
+        "groq": (cfg.groq_base_url, cfg.groq_api_key, cfg.groq_model),
+    }
+    providers: list[tuple[str, ModelClient]] = []
+    for name in cfg.llm_providers:
+        if name == "ollama":
+            providers.append(
+                (
+                    "ollama",
+                    OllamaModelClient(
+                        base_url=cfg.ollama_base_url,
+                        model=cfg.ollama_model,
+                        keep_alive=cfg.ollama_keep_alive,
+                        num_ctx=cfg.ollama_num_ctx,
+                        num_predict=cfg.ollama_num_predict,
+                        num_thread=cfg.ollama_num_thread,
+                    ),
+                )
+            )
+            continue
+        base_url, api_key, model = cloud[name]
+        if not api_key:
+            logger.warning(
+                "LLM_CHAIN lists %s but %s_API_KEY is empty: skipped", name, name.upper()
+            )
+            continue
+        providers.append(
+            (
+                name,
+                OpenAICompatibleClient(
+                    name,
+                    base_url,
+                    api_key,
+                    model,
+                    max_completion_tokens=cfg.cloud_max_completion_tokens,
+                    reasoning_effort=cfg.cloud_reasoning_effort,
+                    request_timeout=cfg.cloud_timeout_seconds,
+                ),
+            )
+        )
+    if not providers:
+        raise RuntimeError(
+            f"No usable model provider in LLM_CHAIN={cfg.llm_chain!r}: set the API keys of "
+            "its cloud providers, or add ollama."
+        )
+    logger.info("Generation chain: %s", " -> ".join(name for name, _ in providers))
+    return ModelChain(providers)

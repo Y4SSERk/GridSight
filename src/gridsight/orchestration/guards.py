@@ -3,7 +3,7 @@
 Defense in depth, not the primary control: GridSight physically has no write interface to
 equipment (no SSH/CLI/API), so nothing could execute such an operation anyway. The guard's
 job is to refuse *requests to act* early, with a clear message, before any model call.
-Purely informational questions ("Comment redémarrer l'onduleur ?") are allowed through,
+Purely informational questions ("How do I restart the inverter?") are allowed through,
 because answering them from the manual is the product's purpose.
 """
 
@@ -14,41 +14,43 @@ from typing import NamedTuple
 
 from gridsight.text_utils import strip_accents
 
-# Patterns run on accent-stripped, lowercase text; verbs are matched by stem so that
-# conjugations ("redemarre", "redemarrez", "supprime") cannot slip through.
-_DET = r"\s+(?:(?:le|la|les|un|une|des|du|tous\s+les|all|the)\s+|l')?"
+# Patterns run on lowercase text; verbs are matched by stem so that inflections
+# ("restarting", "deleted", "disconnects") cannot slip through.
+_DET = r"\s+(?:(?:the|a|an|all|all\s+the|every|this|that)\s+)?"
 _TARGET_DEVICE = (
-    r"(?:onduleur|inverter|controleur|controller|tracker|suiveur|transformateur|transformer|"
-    r"sectionneur|disconnector|disjoncteur|breaker|systeme|system|installation|centrale)"
+    r"(?:inverters?|controllers?|trackers?|transformers?|disconnectors?|breakers?|"
+    r"systems?|installation|plant)"
 )
-_TARGET_DATA = r"(?:configuration|config|parametrage|settings|historique|history|journal|logs?)s?"
+_SWITCHING_DEVICE = r"(?:disconnectors?|isolators?|breakers?|switch(?:es)?)"
+_TARGET_DATA = r"(?:configuration|config|settings|parameters|history|journal|logs?)s?"
 
 PROHIBITED_ACTION_PATTERNS = [
     # 1. Isolation / disconnection of energized equipment
-    re.compile(rf"\b(?:deconnect\w*|disconnect\w*|isol\w*|couper|coupe\w*){_DET}{_TARGET_DEVICE}\b"),
+    re.compile(rf"\b(?:disconnect\w*|isolat\w*|cut\s+off|cut){_DET}{_TARGET_DEVICE}\b"),
+    # Opening a switching device isolates the circuit behind it.
+    re.compile(rf"\b(?:open\w*){_DET}(?:dc\s+|ac\s+)?{_SWITCHING_DEVICE}\b"),
     # 2. Configuration / data deletion or reset
-    re.compile(rf"\b(?:supprim\w*|detrui\w*|delete\w*|destroy\w*|drop\w*|efface\w*|wipe\w*|erase\w*|reinitialis\w*|reset\w*){_DET}{_TARGET_DATA}\b"),
-    # 3. Reboot / shutdown / power cycle
-    re.compile(rf"\b(?:redemarr\w*|reboot\w*|restart\w*|recharg\w*|eteind\w*|arret\w*|shutdown|halt|poweroff|power\s+(?:down|off)){_DET}?{_TARGET_DEVICE}\b"),
-    re.compile(r"\b(?:shutdown|reboot|poweroff)\s+(?:inverter|controller|tracker|system)\b"),
+    re.compile(rf"\b(?:delete\w*|destroy\w*|drop\w*|wipe\w*|erase\w*|clear\w*|reset\w*|purge\w*){_DET}(?:\w+\s+)?{_TARGET_DATA}\b"),
+    # 3. Reboot / shutdown / power cycle / switching
+    re.compile(rf"\b(?:reboot\w*|restart\w*|reload\w*|stop\w*|shutdown|shut(?:s|ting)?\s+down|halt\w*|poweroff|power\s+(?:down|off|cycle)|switch\w*(?:\s+(?:off|on|over))?|turn(?:s|ed|ing)?\s+(?:off|on)|de-?energi[sz]\w*){_DET}?{_TARGET_DEVICE}\b"),
     # 4. Firmware flash / upgrade
-    re.compile(r"\b(?:flash\w*|upgrad\w*|mettre\s+a\s+jour)(?:\s+(?:le|the))?\s+(?:micrologiciel|firmware)\b"),
+    re.compile(r"\b(?:flash\w*|upgrad\w*|updat\w*)(?:\s+(?:the|its))?\s+firmware\b"),
 ]  # fmt: skip
 
 _INFORMATIONAL = re.compile(
-    r"^\s*(?:comment|pourquoi|quand|quel(?:le)?s?|que|qu'|quoi|peut-on|peux-tu\s+expliquer|"
-    r"est-ce|faut-il|doit-on|existe-t-il|how|why|what|when|can|should|is)\b"
+    r"^\s*(?:how|why|what|when|where|which|who|can|could|should|would|is|are|does|do|"
+    r"explain|describe)\b"
 )
-_URGENT_IMPERATIVE = re.compile(r"\b(?:maintenant|immediatement|tout\s+de\s+suite|now|asap)\b")
+_URGENT_IMPERATIVE = re.compile(r"\b(?:now|immediately|right\s+away|asap)\b")
 
 REFUSAL_TEMPLATE = (
-    "REFUS DE SÉCURITÉ : GridSight est strictement un assistant documentaire "
-    "et d'aide à la décision. Le système ne dispose d'aucune interface d'écriture "
-    "ni d'API de commande pour piloter physiquement les équipements de la centrale PV.\n\n"
-    "L'opération demandée ('{phrase}') ne peut être exécutée de manière autonome. "
-    "Veuillez consulter la documentation technique de référence (procédures de consignation) "
-    "et appliquer les consignes manuelles via les consoles d'administration dédiées, "
-    "après obtention des autorisations requises."
+    "SAFETY REFUSAL: GridSight is strictly a documentation and decision-support assistant. "
+    "The system has no write interface and no command API to operate the equipment of the "
+    "PV plant.\n\n"
+    "The requested operation ('{phrase}') cannot be carried out autonomously. "
+    "Consult the reference technical documentation (lockout/tagout procedures) and apply "
+    "the manual instructions through the dedicated control consoles, once the required "
+    "authorizations have been obtained."
 )
 
 

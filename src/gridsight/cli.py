@@ -6,7 +6,8 @@
     uv run gridsight revoke tech-01 INV-01
     uv run gridsight ingest iea_el_imaging_2018.pdf --document-id IEA-PVPS-EL-2018 --revision 1.0 \\
         --title "..." --publisher "IEA PVPS" --publication-year 2018 --document-type report \\
-        --topic "electroluminescence imaging"  # bare names resolve in data/knowledge_base/source_pdfs
+        --topic "electroluminescence imaging"   # bare names resolve in the knowledge base
+    uv run gridsight ingest-kb [--only <DOCUMENT_ID> ...]  # every PDF of the KB manifest
     uv run gridsight evaluate [--dataset path.json] [--mlflow]
     uv run gridsight finetune-reranker --document-id <DOCUMENT_ID> [--epochs 2] [--mlflow]
     uv run gridsight purge                            # retention policy (schedule nightly)

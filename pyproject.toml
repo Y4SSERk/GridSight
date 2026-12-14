@@ -14,6 +14,8 @@ dependencies = [
     "uvicorn[standard]>=0.32,<1",
     "python-multipart>=0.0.12",
     "langgraph>=1.0.10,<2",
+    # Opt-in workflow tracing (LANGSMITH_TRACING); already a dependency of langgraph.
+    "langsmith>=0.4,<1",
     "fastmcp>=3.2,<4",
     "sqlalchemy>=2.0,<3",
     "psycopg2-binary>=2.9,<3",
@@ -83,7 +85,6 @@ packages = ["src/gridsight"]
 target-version = "py314"
 line-length = 100
 src = ["src", "tests"]
-exclude = ["scratch"]
 
 [tool.ruff.lint]
 select = [
@@ -118,6 +119,9 @@ max-complexity = 15
 "tests/**" = ["S", "ARG", "BLE"]
 # UI preview with a mocked API (development only).
 ".claude/**" = ["S", "ARG"]
+# FastAPI reads route annotations at runtime (dependency injection): the Annotated
+# dependency aliases imported for route signatures must stay real imports.
+"src/gridsight/api/queries.py" = ["TC001"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["gridsight"]
@@ -143,19 +147,14 @@ module = [
     "pymupdf.*",
     "sentence_transformers.*",
     "langgraph.*",
-    "langchain.*",
-    "langchain_community.*",
     "fastmcp.*",
     "streamlit.*",
     "PIL.*",
-    "psutil",
-    "einops.*",
-    "timm.*",
-    "torchvision.*",
     "torch.*",
 ]
 ignore_missing_imports = true
 
+# pymupdf ships no type information.
 [[tool.mypy.overrides]]
 module = "gridsight.ingestion.extractor"
 disallow_untyped_calls = false
@@ -168,7 +167,6 @@ testpaths = ["tests"]
 markers = [
     "integration: tests requiring Docker services (PostgreSQL, Qdrant, MinIO, MLflow)",
     "unit: fast isolated tests",
-    "security: security and injection tests",
     "smoke: end-to-end scenario tests",
     "mlflow: tests requiring the MLflow tracking server",
 ]

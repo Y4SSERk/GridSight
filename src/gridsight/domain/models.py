@@ -28,7 +28,6 @@ class ExtractedChunk(BaseModel):
     structured_data: dict[str, Any] = Field(default_factory=dict)
     content_hash_sha256: str
     image_bytes: bytes | None = None
-    image_format: str | None = None
     caption: str | None = None
 
 

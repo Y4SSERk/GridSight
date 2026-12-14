@@ -50,13 +50,13 @@ def test_citation_verifier_evaluates_markdown_bullets_independently() -> None:
                 {
                     "element_id": "P05-TAB01-R01",
                     "page_number": 5,
-                    "content_text": "Code: AL-01 | Check DIAG-FC-01 and FIG-02.",
+                    "content_text": "Code: AL-01 | Check DIAG-DC-01 and FIG-02.",
                     "structured_data": {},
                 },
                 {
                     "element_id": "P07-TAB01-R02",
                     "page_number": 7,
-                    "content_text": "Ticket: INC-117 | Disk B03 pre-alert.",
+                    "content_text": "Ticket: INC-117 | String fuse B03 blown.",
                     "structured_data": {},
                 },
             ]
@@ -68,9 +68,9 @@ def test_citation_verifier_evaluates_markdown_bullets_independently() -> None:
 
     grounded_bullets = (
         "**Retrieved Technical Findings:**\n"
-        "- **[table_row]** Code AL-01 requires checking DIAG-FC-01 and FIG-02 "
+        "- **[table_row]** Code AL-01 requires checking DIAG-DC-01 and FIG-02 "
         "[DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R01]\n"
-        "- **[table_row]** Ticket INC-117 documents disk B03 pre-alert "
+        "- **[table_row]** Ticket INC-117 documents string fuse B03 blown "
         "[DOC: PV-DOC-001 REV: 1.1 PAGE: 7 ELEM: P07-TAB01-R02]"
     )
     report = verifier.verify_citations(grounded_bullets)
@@ -82,9 +82,9 @@ def test_citation_verifier_evaluates_markdown_bullets_independently() -> None:
     # An ungrounded code in bullet 2 is still caught against bullet 2's citation only
     ungrounded_bullets = (
         "**Retrieved Technical Findings:**\n"
-        "- **[table_row]** Code AL-01 requires checking DIAG-FC-01 "
+        "- **[table_row]** Code AL-01 requires checking DIAG-DC-01 "
         "[DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R01]\n"
-        "- **[table_row]** Alert AL-99 on disk B03 "
+        "- **[table_row]** Alert AL-99 on string fuse B03 "
         "[DOC: PV-DOC-001 REV: 1.1 PAGE: 7 ELEM: P07-TAB01-R02]"
     )
     bad_report = verifier.verify_citations(ungrounded_bullets)
@@ -152,7 +152,7 @@ def test_search_hybrid_preserves_image_only_and_combined_queries_without_lexical
     )
     qdrant = MagicMock()
     qdrant.search_text.return_value = [
-        _make_el("P03-PARA-01", "Controller B string DC multipathing overview.", page_number=3)
+        _make_el("P03-PARA-01", "Inverter INV-02 string DC wiring overview.", page_number=3)
     ]
     qdrant.search_visual.return_value = [fig]
 
@@ -178,7 +178,7 @@ def test_search_hybrid_preserves_image_only_and_combined_queries_without_lexical
     assert [el.element_id for el in img_only] == ["FIG-04"]
 
     combined = svc.search_hybrid(
-        query="Check Controller B wiring",
+        query="Check inverter INV-02 wiring",
         access_groups=["technicians"],
         include_visual=True,
         query_images=[b"fake-png-bytes"],

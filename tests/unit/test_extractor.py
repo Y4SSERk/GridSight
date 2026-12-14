@@ -34,7 +34,7 @@ def test_extract_from_synthetic_pdf(tmp_path) -> None:
     # Page 1: Regular text paragraph
     page1 = doc.new_page()
     page1.insert_text(
-        (50, 50), "Chapitre 1: Introduction au PV-SITE 01.\nCe simulateur permet l'apprentissage."
+        (50, 50), "Chapter 1: Introduction to PV-SITE 01.\nThis guide covers field maintenance."
     )
 
     # Page 2: Low-text page (triggering fallback)

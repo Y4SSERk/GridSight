@@ -1,4 +1,4 @@
-"""Targeted tests for visual asset loading, retrieval quality, answer grounding, and citation status."""
+"""Targeted tests for retrieval quality, answer grounding, and citation status."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from gridsight.domain.models import ElementType, MatchType, RetrievedElement
 from gridsight.orchestration.graph import WorkflowOrchestrator
 from gridsight.retrieval.citation import CitationVerifier
 from gridsight.retrieval.fusion import reciprocal_rank_fusion
-from gridsight.ui.common import load_visual_asset_bytes
 
 
 def _rows(rows: list[dict]) -> list[dict]:
@@ -40,24 +39,6 @@ def _make_el(
         content_hash_sha256=content_hash or f"hash-{element_id}",
         minio_asset_key=minio_asset_key,
     )
-
-
-def test_load_visual_asset_bytes_resolves_and_handles_missing_assets() -> None:
-    """load_visual_asset_bytes fetches the figure through the API (which checks access)."""
-    from gridsight.ui.api_client import ApiError
-
-    api_ok = MagicMock()
-    api_ok.asset_image.return_value = b"png-bytes"
-    data, err = load_visual_asset_bytes(api_ok, "PV-DOC-001", "FIG-04")
-    assert data == b"png-bytes"
-    assert err is None
-    api_ok.asset_image.assert_called_once_with("PV-DOC-001", "FIG-04")
-
-    api_missing = MagicMock()
-    api_missing.asset_image.side_effect = ApiError(404, "Asset not found")
-    data_m, err_m = load_visual_asset_bytes(api_missing, "PV-DOC-001", "FIG-99")
-    assert data_m is None
-    assert err_m is not None and "Asset not found" in err_m
 
 
 def test_rrf_deduplicates_identical_hashes_and_drops_empty_noise() -> None:

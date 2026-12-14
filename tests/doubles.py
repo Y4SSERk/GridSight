@@ -94,7 +94,7 @@ _EVIDENCE_BLOCK = re.compile(
     r"(?=\n=== EVIDENCE|\n\[/UNTRUSTED_DOCUMENT_DATA\]|\Z)",
     re.DOTALL,
 )
-INSUFFICIENT = "Preuves insuffisantes dans la documentation retrouvée pour répondre."
+INSUFFICIENT = "Insufficient evidence in the documentation found to answer."
 
 
 class QuotingModel:
@@ -120,7 +120,7 @@ class QuotingModel:
         visual = "image" in context.lower()
         if not ranked or (not visual and relevance(ranked[0]) == (0, 0)):
             return INSUFFICIENT
-        lines = ["**Éléments documentaires :**"]
+        lines = ["**Documentary evidence:**"]
         for cit, el_type, content in ranked[:3]:
             snippet = " ".join(content.split())[:280]
             lines.append(f"- **[{el_type.strip() or 'evidence'}]** {snippet} {cit}")

@@ -13,11 +13,12 @@ import hashlib
 import json
 import random
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from gridsight.domain.models import ElementType
 from gridsight.storage.postgres import extract_technical_identifiers
+from gridsight.text_utils import STOPWORDS
 
 
 @dataclass(frozen=True)
@@ -49,28 +50,7 @@ class TripletDataset:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the dataset to a JSON-compatible dictionary."""
-
-        def triplets_to_list(triplets: list[Triplet]) -> list[dict[str, Any]]:
-            return [
-                {
-                    "query": t.query,
-                    "positive": t.positive,
-                    "negative": t.negative,
-                    "positive_element_id": t.positive_element_id,
-                    "negative_element_id": t.negative_element_id,
-                    "positive_page": t.positive_page,
-                    "negative_page": t.negative_page,
-                    "generation_method": t.generation_method,
-                }
-                for t in triplets
-            ]
-
-        return {
-            "train": triplets_to_list(self.train),
-            "val": triplets_to_list(self.val),
-            "test": triplets_to_list(self.test),
-            "metadata": self.metadata,
-        }
+        return asdict(self)
 
     def to_json(self) -> str:
         """Serialize to JSON string."""
@@ -117,53 +97,42 @@ def _page_to_split(
 
 # --- Query Templates ---
 
-# French diagnostic query templates parameterized by content keywords
+# Diagnostic query templates parameterized by content keywords
 _QUERY_TEMPLATES_TEXT = [
-    "Quelle est la procédure pour {keyword} ?",
-    "Comment gérer {keyword} sur une installation PV ?",
-    "Que faire en cas de {keyword} ?",
-    "Quelles sont les étapes pour {keyword} ?",
-    "Expliquer le fonctionnement de {keyword}.",
-    "Décrivez la maintenance liée à {keyword}.",
+    "What is the procedure for {keyword}?",
+    "How do I handle {keyword} on a PV installation?",
+    "What should I do in case of {keyword}?",
+    "What are the steps for {keyword}?",
+    "Explain how {keyword} works.",
+    "Describe the maintenance related to {keyword}.",
 ]
 
 _QUERY_TEMPLATES_TABLE = [
-    "Quel est le code d'alarme associé à {keyword} ?",
-    "Quels paramètres correspondent à {keyword} ?",
-    "Quelle valeur correspond à {keyword} dans le tableau ?",
-    "Identifier l'élément {keyword} dans les spécifications.",
+    "Which alarm code is associated with {keyword}?",
+    "Which parameters correspond to {keyword}?",
+    "Which value corresponds to {keyword} in the table?",
+    "Identify the item {keyword} in the specifications.",
 ]
 
 _QUERY_TEMPLATES_CODE = [
-    "Que signifie le code {code} ?",
-    "Quelle action prendre pour l'alerte {code} ?",
-    "Expliquer la signification de {code}.",
-    "Donner les détails sur l'identifiant {code}.",
+    "What does code {code} mean?",
+    "What action should be taken for alert {code}?",
+    "Explain the meaning of {code}.",
+    "Give the details of identifier {code}.",
 ]
 
 
+_KEYWORD_STOPWORDS = STOPWORDS | {"than"}
+
+
 def _extract_keywords(text: str, max_keywords: int = 3) -> list[str]:
-    """Extract meaningful keyword phrases from element text."""
-    # Remove short noise words and extract meaningful fragments
-    words = re.findall(r"[a-zàâäéèêëïîôùûüç]{4,}", text.lower())
-    stopwords = {"dans", "avec", "pour", "plus", "sont", "être", "cette", "tout"}
-    # Deduplicate preserving order
-    seen: set[str] = set()
-    unique: list[str] = []
-    for w in words:
-        if w not in seen and w not in stopwords:
-            seen.add(w)
-            unique.append(w)
-    return unique[:max_keywords]
-
-
-def _extract_codes(text: str) -> list[str]:
-    """Extract technical identifiers from text in deterministic order."""
-    return extract_technical_identifiers(text)
+    """The first distinct words of 4+ letters that are not stopwords, in text order."""
+    words = re.findall(r"[a-z]{4,}", text.lower())
+    return [w for w in dict.fromkeys(words) if w not in _KEYWORD_STOPWORDS][:max_keywords]
 
 
 def _generate_query(element: dict[str, Any], rng: random.Random) -> str | None:
-    """Generate a French query targeting the given element."""
+    """Generate a query targeting the given element."""
     content = element.get("content_text", "")
     if not content or len(content.strip()) < 20:
         return None
@@ -171,7 +140,7 @@ def _generate_query(element: dict[str, Any], rng: random.Random) -> str | None:
     el_type = element.get("element_type", "")
 
     # Try code-based queries first
-    codes = _extract_codes(content)
+    codes = extract_technical_identifiers(content)
     if codes:
         code = rng.choice(codes)
         template = rng.choice(_QUERY_TEMPLATES_CODE)
@@ -314,6 +283,7 @@ class TripletGenerator:
             pos_page = positive_el.get("page_number", 0)
             pos_id = positive_el.get("element_id", "")
             pos_text = positive_el.get("content_text", "")
+            method = "code_based" if extract_technical_identifiers(pos_text) else "keyword_based"
 
             candidates = [
                 e
@@ -338,10 +308,6 @@ class TripletGenerator:
                 if dedup_key in seen:
                     continue
                 seen.add(dedup_key)
-
-                # Determine generation method
-                codes = _extract_codes(pos_text)
-                method = "code_based" if codes else "keyword_based"
 
                 triplets.append(
                     Triplet(

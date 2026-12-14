@@ -35,7 +35,7 @@ def reciprocal_rank_fusion(
     Args:
         ranked_lists: Sequences of candidate lists (each pre-sorted in descending relevance).
         weights: Optional channel weights corresponding to ranked_lists (default 1.0 each).
-        k: RRF smoothing constant (default 60 per blueprint).
+        k: RRF smoothing constant (60, the value of the original RRF paper).
         limit: Optional maximum number of fused candidates to return.
 
     Returns:
@@ -74,14 +74,10 @@ def reciprocal_rank_fusion(
 
             scores[eid] = scores.get(eid, 0.0) + rrf_contribution
 
-            if eid not in matched_channels:
-                matched_channels[eid] = []
-            ch_name = cand.match_type.value
-            if ch_name not in matched_channels[eid]:
-                matched_channels[eid].append(ch_name)
-
-            if eid not in best_elements:
-                best_elements[eid] = cand
+            channels = matched_channels.setdefault(eid, [])
+            if cand.match_type.value not in channels:
+                channels.append(cand.match_type.value)
+            best_elements.setdefault(eid, cand)
 
     if not scores:
         return []

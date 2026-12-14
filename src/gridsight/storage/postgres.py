@@ -143,7 +143,8 @@ class PostgresStorageAdapter:
         """Resolve active revisions in ONE query, keyed by revision UUID.
 
         Optionally restricted to specific documents and to documents visible to access_groups.
-        Each value holds document_id, revision label and the embedding model that produced its vectors.
+        Each value holds document_id, revision label and the embedding model that produced its
+        vectors.
         """
         clauses = ["TRUE"]
         params: dict[str, Any] = {}
@@ -453,6 +454,28 @@ class PostgresStorageAdapter:
         with self.engine.connect() as conn:
             rows = conn.execute(stmt, {"rev_ids": rev_ids, "ids": upper_ids}).mappings().all()
             return [dict(r) for r in rows]
+
+    def find_asset_key(
+        self, revision_ids: list[UUID], element_id: str, access_groups: list[str]
+    ) -> str | None:
+        """MinIO key of an element's figure, if it is in these revisions and visible to the groups."""
+        if not revision_ids or not access_groups:
+            return None
+        stmt = text(
+            """
+            SELECT minio_asset_key FROM elements
+            WHERE revision_id = ANY(:rev_ids) AND element_id = :eid
+              AND access_groups && :groups AND minio_asset_key IS NOT NULL
+            """
+        ).bindparams(
+            bindparam("rev_ids", type_=ARRAY(PG_UUID(as_uuid=True))),
+            bindparam("groups", type_=ARRAY(String)),
+        )
+        with self.engine.connect() as conn:
+            key = conn.execute(
+                stmt, {"rev_ids": revision_ids, "eid": element_id, "groups": access_groups}
+            ).scalar()
+        return str(key) if key else None
 
     # ------------------------------------------------------------------ search
 

@@ -19,7 +19,7 @@ from gridsight.ingestion.pipeline import DocumentIngestionPipeline
 if TYPE_CHECKING:
     from pathlib import Path
 
-SCAN_LINES = ["ALARME AL-07 : VENTILATEUR PSU-A EN DEFAUT", "REMPLACER LE MODULE PSU-A"]
+SCAN_LINES = ["ALARM AL-07: FAN OF INV-03 FAULTY", "REPLACE THE FAN OF INV-03"]
 
 
 def _scanned_pdf(tmp_path: Path) -> Path:
@@ -36,7 +36,9 @@ def _scanned_pdf(tmp_path: Path) -> Path:
     img.save(buf, format="PNG")
 
     doc = pymupdf.open()
-    doc.new_page().insert_text((50, 50), "Chapitre 1 : présentation de la centrale PV-SITE 01.")
+    doc.new_page().insert_text(
+        (50, 50), "Chapter 1: overview of the PV-SITE 01 plant and its maintenance."
+    )
     page = doc.new_page()
     page.insert_image(pymupdf.Rect(30, 30, 565, 220), stream=buf.getvalue())
     path = tmp_path / "scan.pdf"
@@ -86,7 +88,7 @@ def test_ocr_failure_falls_back_to_placeholder(
 
 def test_ingestion_report_warns_about_scanned_pages_without_ocr() -> None:
     pipeline = DocumentIngestionPipeline(
-        settings=MagicMock(ocr_languages="fra"),
+        settings=MagicMock(ocr_languages="eng"),
         postgres=MagicMock(),
         minio=MagicMock(),
         qdrant=MagicMock(),
@@ -108,4 +110,4 @@ def test_real_tesseract_reads_a_scanned_page(tmp_path: Path) -> None:
     text = " ".join(c.content_text for c in chunks).upper()
     assert all(c.structured_data["ocr_status"] == "ok" for c in chunks)
     assert "AL-07" in text
-    assert "PSU-A" in text
+    assert "INV-03" in text

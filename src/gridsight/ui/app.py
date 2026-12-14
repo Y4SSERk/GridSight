@@ -5,7 +5,8 @@ connections or secrets, so the models are loaded once, in the API process.
 
 This entry script injects the theme, gates everything behind the login, draws the sidebar
 (pages, new / recent conversations, service status, account) and runs the selected page from
-``views/``. Shared helpers live in ``common.py``; the conversation in ``chat.py``; the
+``views/``. Shared helpers live in ``common.py``; the conversation in ``chat.py``, with its
+evidence display in ``evidence.py`` and its ticket approval in ``ticket_approval.py``; the
 History, Tickets and Platform pages in ``registry.py``.
 """
 
@@ -19,15 +20,6 @@ import streamlit as st
 from gridsight.ui import common as c
 from gridsight.ui import jobs
 from gridsight.ui.api_client import ApiError
-
-# Re-exported for callers and tests that import them from the entry module.
-from gridsight.ui.common import (  # noqa: F401
-    DEFAULT_SAMPLE_QUERY,
-    MAX_IMAGE_SIZE_BYTES,
-    SAMPLE_QUERIES,
-    check_services_health,
-    validate_uploaded_images,
-)
 
 # Visual theme lives in style.css (kept out of the Python code), injected once per run.
 CUSTOM_CSS = f"<style>{(c.UI_DIR / 'style.css').read_text(encoding='utf-8')}</style>"

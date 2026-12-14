@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from gridsight.retrieval.service import RetrievalService
 
 DEFAULT_GROUPS = ["default", "technicians", "supervisors"]
-_ABSTAIN_MARKERS = ("insufficient", "insuffisant", "aucune preuve", "pas d'element", "precisez")
+_ABSTAIN_MARKERS = ("insufficient", "no evidence", "more specific")
 
 
 @dataclass
@@ -41,10 +41,10 @@ class CaseResult:
     reason: str = ""
 
 
-# Quality targets of the built-in dataset (`gridsight evaluate --check-targets` fails below
-# them). Set from measured runs of the real models (2026-11-29: Recall@5 0.746, nDCG@5 0.587,
-# MRR@10 0.542, exactness 0.92-1.0, citations 1.0) with margin for llama3.2's run-to-run
-# variance. Raise them as the system improves; never lower them to make a change pass.
+# Quality gate of `gridsight evaluate --check-targets` (it fails below these). Set from measured
+# runs of the real models (2026-11-29: Recall@5 0.746, nDCG@5 0.587, MRR@10 0.542, exactness
+# 0.92-1.0, citations 1.0) with margin for llama3.2's run-to-run variance. Raise them as the
+# system improves; never lower them to make a change pass.
 QUALITY_TARGETS: dict[str, float] = {
     "recall_at_5": 0.70,
     "ndcg_at_5": 0.55,
@@ -242,11 +242,5 @@ def _log_mlflow(report: EvaluationReport, tracking_uri: str) -> None:
     summary = report.summary()
     with mlflow.start_run(run_name=f"eval-{report.dataset}"):
         mlflow.log_params({"dataset": report.dataset, "models": report.models})
-        mlflow.log_metrics(
-            {
-                k: float(v)
-                for k, v in summary.items()
-                if isinstance(v, int | float) and v is not None
-            }
-        )
+        mlflow.log_metrics({k: float(v) for k, v in summary.items() if isinstance(v, int | float)})
         mlflow.log_dict(summary, "evaluation_summary.json")

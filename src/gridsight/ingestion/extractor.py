@@ -75,7 +75,7 @@ class PDFExtractor:
     def __init__(
         self,
         low_text_threshold: int = 50,
-        ocr_languages: str = "fra+eng",
+        ocr_languages: str = "eng",
         ocr_dpi: int = 300,
     ) -> None:
         self.low_text_threshold = low_text_threshold
@@ -123,7 +123,7 @@ class PDFExtractor:
         for tab_idx, table in enumerate(tables.tables, start=1):
             rect = pymupdf.Rect(table.bbox)
             table_rects.append(rect)
-            # Nearest heading above the table (e.g. "Exemple de ticket a preparer").
+            # Nearest heading above the table (e.g. "Inverter alarm codes").
             above = [text for y1, text in headings if y1 <= rect.y0 + 1]
             title = above[-1] if above else ""
             table_chunks = self._extract_table_rows(table, page_number, tab_idx, title)
@@ -143,8 +143,8 @@ class PDFExtractor:
     def _headings(page: pymupdf.Page) -> list[tuple[float, str]]:
         """Headings of the page, top to bottom, as (bottom y, text).
 
-        Only sub-headings (bold, at most SUBHEADING_MAX_RATIO x the body font size, e.g. "Exemple
-        de ticket a preparer") carry a title; section titles (larger) are kept with an empty
+        Only sub-headings (bold, at most SUBHEADING_MAX_RATIO x the body font size, e.g. "Inverter
+        alarm codes") carry a title; section titles (larger) are kept with an empty
         text so they end the scope of the sub-heading above them. A section title is too broad
         to prefix rows with: its words would match every row of the section.
         """
@@ -174,7 +174,7 @@ class PDFExtractor:
         """Extract individual rows from a table as searchable elements.
 
         Each row is prefixed with the table's title so that a row read alone (retrieval,
-        citation) keeps its meaning, e.g. "Exemple de ticket a preparer — Champ: Titre | ...".
+        citation) keeps its meaning, e.g. "Inverter alarm codes — Code: AL-01 | ...".
         """
         rows_chunks: list[ExtractedChunk] = []
         extracted_data = table.extract()
@@ -297,7 +297,6 @@ class PDFExtractor:
                     },
                     content_hash_sha256=img_hash,
                     image_bytes=png_bytes,
-                    image_format="png",
                     caption=caption,
                 )
             )
@@ -314,7 +313,7 @@ class PDFExtractor:
 
         for block in blocks:
             # block format: (x0, y0, x1, y1, text, block_no, block_type)
-            if len(block) < 5 or block[6] != 0:  # 0 indicates text block
+            if len(block) < 7 or block[6] != 0:  # 0 indicates text block
                 continue
 
             rect = pymupdf.Rect(block[:4])
@@ -400,7 +399,6 @@ class PDFExtractor:
                     },
                     content_hash_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
                     image_bytes=png_bytes if idx == 1 else None,
-                    image_format="png" if idx == 1 else None,
                 )
                 for idx, (text, rect) in enumerate(blocks, start=1)
             ]
@@ -427,7 +425,6 @@ class PDFExtractor:
                 },
                 content_hash_sha256=hashlib.sha256(png_bytes).hexdigest(),
                 image_bytes=png_bytes,
-                image_format="png",
             )
         ]
 

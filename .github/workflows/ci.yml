@@ -24,7 +24,7 @@ jobs:
       - name: Install (runtime incl. model stack + dev + experiment + ui)
         run: uv sync --frozen --extra dev --extra experiment --extra ui
       - name: Tesseract OCR (exercises the real OCR test)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-fra
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
       - name: Lint
         run: uv run ruff check . && uv run ruff format --check src tests
       - name: Type-check

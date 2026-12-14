@@ -9,7 +9,7 @@ _START = time.monotonic()
 
 
 def report(stage: str, done: int, total: int, every: int = 1) -> None:
-    """Print ``[progress] <stage> done/total (pct%) elapsed`` every ``every`` steps and at the end."""
+    """Print ``[progress] <stage> done/total (pct%) elapsed`` every ``every`` steps and at end."""
     if total <= 0 or (done % every and done != total):
         return
     elapsed = int(time.monotonic() - _START)

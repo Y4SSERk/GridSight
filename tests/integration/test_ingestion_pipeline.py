@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -12,30 +12,30 @@ from gridsight.ingestion.pipeline import DocumentIngestionPipeline
 from gridsight.storage.minio import MinIOStorageAdapter
 from gridsight.storage.postgres import PostgresStorageAdapter
 from gridsight.storage.qdrant import QdrantStorageAdapter
+from tests.integration.reference_manual import TITLE
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 pytestmark = pytest.mark.integration
-
-PDF_CORPUS_PATH = Path("data/knowledge_base/source_pdfs/iea_el_imaging_2018.pdf")
 
 
 class TestDocumentIngestionPipeline:
     """Verifies two-phase transactional ingestion across PostgreSQL, Qdrant, and MinIO."""
 
-    def test_full_ingestion_reference_pdf(self, settings):
-        """Can ingest PV-DOC-001 manual with active revision activation across all 3 stores."""
-        assert PDF_CORPUS_PATH.exists(), f"Corpus PDF not found at {PDF_CORPUS_PATH}"
-
+    def test_full_ingestion_reference_pdf(self, settings, reference_pdf: Path):
+        """The reference manual is active across PostgreSQL, Qdrant and MinIO."""
         pipeline = DocumentIngestionPipeline(settings=settings)
         result = pipeline.ingest(
-            pdf_path=PDF_CORPUS_PATH,
+            pdf_path=reference_pdf,
             document_id="PV-DOC-001",
             revision="1.1",
-            title="Manuel de Maintenance PV-SITE 01",
+            title=TITLE,
             equipment_family="PV-SITE-01",
         )
 
         assert result.status in ("active", "unchanged")
-        assert result.element_count > 100
+        assert result.element_count >= 15
         assert result.revision_id is not None
 
         # 1. Verify PostgreSQL State (Sole Authority)
@@ -61,7 +61,7 @@ class TestDocumentIngestionPipeline:
 
         # 2. Verify MinIO Assets
         minio = MinIOStorageAdapter(settings)
-        pdf_key = f"originals/PV-DOC-001/1.1/{PDF_CORPUS_PATH.name}"
+        pdf_key = f"originals/PV-DOC-001/1.1/{reference_pdf.name}"
         assert minio.object_exists(pdf_key) is True
         assert minio.object_exists("figures/PV-DOC-001/1.1/FIG-01.png") is True
         assert minio.object_exists("figures/PV-DOC-001/1.1/FIG-04.png") is True
@@ -71,10 +71,10 @@ class TestDocumentIngestionPipeline:
         text_points = qdrant.count_revision_points(qdrant.TEXT_COLLECTION, result.revision_id)
         visual_points = qdrant.count_revision_points(qdrant.VISUAL_COLLECTION, result.revision_id)
         assert text_points > 0
-        assert visual_points >= 5
+        assert visual_points == 6  # five technical figures and the cover illustration
         assert text_points + visual_points == result.element_count
 
-    def test_idempotent_reingestion(self, settings):
+    def test_idempotent_reingestion(self, settings, reference_pdf: Path):
         """Re-ingesting an unchanged document returns unchanged status with 0 row modifications."""
         pipeline = DocumentIngestionPipeline(settings=settings)
         pg = PostgresStorageAdapter(settings)
@@ -84,7 +84,7 @@ class TestDocumentIngestionPipeline:
 
         # Re-run ingestion with identical PDF
         result2 = pipeline.ingest(
-            pdf_path=PDF_CORPUS_PATH,
+            pdf_path=reference_pdf,
             document_id="PV-DOC-001",
             revision="1.1",
         )
@@ -97,7 +97,9 @@ class TestDocumentIngestionPipeline:
         doc = pg.get_document("PV-DOC-001")
         assert doc["active_revision_id"] == active_before["id"]
 
-    def test_failed_ingestion_aborts_cleanly_without_altering_active_revision(self, settings):
+    def test_failed_ingestion_aborts_cleanly_without_altering_active_revision(
+        self, settings, reference_pdf: Path
+    ):
         """Failed validation aborts revision activation and leaves active revision unchanged."""
         pipeline = DocumentIngestionPipeline(settings=settings)
         pg = PostgresStorageAdapter(settings)
@@ -123,7 +125,7 @@ class TestDocumentIngestionPipeline:
             pytest.raises(ValueError, match="Ingestion validation failed"),
         ):
             pipeline.ingest(
-                pdf_path=PDF_CORPUS_PATH,
+                pdf_path=reference_pdf,
                 document_id="PV-DOC-001",
                 revision="1.2-failed-test",
             )

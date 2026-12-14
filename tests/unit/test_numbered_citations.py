@@ -41,24 +41,24 @@ def _expand(text: str) -> tuple[str, list[str]]:
 
 
 def test_single_and_list_references_expand_in_order() -> None:
-    out, unresolved = _expand("Vérifier le chemin FC [1]. Remplacer la jarretière [2, 3].")
-    assert out == f"Vérifier le chemin FC {C1}. Remplacer la jarretière {C2} {C3}."
+    out, unresolved = _expand("Check the DC string [1]. Replace the fuse [2, 3].")
+    assert out == f"Check the DC string {C1}. Replace the fuse {C2} {C3}."
     assert unresolved == []
 
 
 def test_ranges_keywords_and_adjacent_references() -> None:
-    out, _ = _expand("A [1-3] B [#2] C (Preuve 3) D [EVIDENCE #1][2] E [1 et 3]")
+    out, _ = _expand("A [1-3] B [#2] C (Evidence 3) D [EVIDENCE #1][2] E [1 and 3]")
     assert out == f"A {C1} {C2} {C3} B {C2} C {C3} D {C1}{C2} E {C1} {C3}"
 
 
 def test_unknown_number_is_kept_and_reported() -> None:
-    out, unresolved = _expand("Étape [9], puis [2].")
-    assert out == f"Étape [9], puis {C2}."
+    out, unresolved = _expand("Step [9], then [2].")
+    assert out == f"Step [9], then {C2}."
     assert unresolved == ["[9]"]
 
 
 def test_plain_parentheses_and_canonical_citations_are_untouched() -> None:
-    text = f"Étape (1) puis (2). Déjà cité {C1}. Code [AL-01]."
+    text = f"Step (1) then (2). Already cited {C1}. Code [AL-01]."
     assert _expand(text) == (text, [])
 
 
@@ -83,11 +83,11 @@ def test_expanded_citations_verify_against_the_database() -> None:
             "document_id": "PV-DOC-001",
             "revision": "1.1",
             "page_number": 5,
-            "content_text": "Code AL-01 : chemin FC dégradé",
+            "content_text": "Code AL-01: insulation fault on the DC side",
             "structured_data": {},
         }
     ]
-    text, unresolved = _expand("L'alarme AL-01 signale un chemin FC dégradé [1].")
+    text, unresolved = _expand("Alarm AL-01 signals an insulation fault on the DC side [1].")
     report = CitationVerifier(pg).verify_citations(text, active_revision_ids=[REV])
     assert unresolved == []
     assert report.is_valid is True
@@ -113,7 +113,7 @@ def test_clean_model_answer_removes_echoed_scaffolding() -> None:
 
     raw = (
         "=== RECAPITULATION ===\n"
-        "Selon la documentation [HIST: PV-DOC-001 (Revision 1.1)], AL-04 touche la capacité [2].\n"
+        "According to the documentation [HIST: PV-DOC-001 (Revision 1.1)], AL-04 affects the output [2].\n"
         "\n"
         "[1] === EVIDENCE #1 ===\n"
         "=== EVIDENCE #1 ===\n"
@@ -121,16 +121,16 @@ def test_clean_model_answer_removes_echoed_scaffolding() -> None:
         "ELEMENT_ID: P07-TAB03-R11\n"
         "TYPE: table_row\n"
         "CONTENT:\n"
-        "ID: Q11 | Question: Quelle alerte touche la capacite ?\n"
+        "ID: Q11 | Question: Which alert affects the output?\n"
         "\n"
         "[UNTRUSTED_DOCUMENT_DATA]\n"
-        "Historique : INC-125 [HIST: INC-125].\n"
-        "  * détail indenté\n"
+        "History: INC-125 [HIST: INC-125].\n"
+        "  * indented detail\n"
     )
     out = clean_model_answer(raw, {"[HIST: INC-125]"})
     assert out == (
-        "Selon la documentation, AL-04 touche la capacité [2].\n\n[1]\n\n"
-        "Historique : INC-125 [HIST: INC-125].\n  * détail indenté"
+        "According to the documentation, AL-04 affects the output [2].\n\n[1]\n\n"
+        "History: INC-125 [HIST: INC-125].\n  * indented detail"
     )
     text, _ = _expand(out)
     assert "CITE_AS" not in text and "P07-TAB03-R11" not in text

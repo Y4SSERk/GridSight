@@ -9,8 +9,8 @@ External MCP clients authenticate with a GridSight session token (from POST /aut
 the caller identity is NEVER taken from a tool argument. The token is read from the server's
 environment (MCP_SESSION_TOKEN, set in the MCP client's server configuration) and is not a
 tool argument at all: arguments pass through the model's context and the MCP client's logs,
-where a token could leak or be supplied by injected text. In-process callers (API, workflow) use `MaintenanceMCPService` directly after authenticating
-the user themselves.
+where a token could leak or be supplied by injected text. In-process callers (API, workflow)
+use `MaintenanceMCPService` directly after authenticating the user themselves.
 
 Run:  uv run gridsight mcp      (stdio transport)
 """
@@ -112,7 +112,12 @@ class MaintenanceMCPService:
         """
         eq_id = equipment_id.strip().upper()
         u_id = UUID(str(user_id))
-        appr_id = UUID(str(approval_id))
+        try:
+            appr_id = UUID(str(approval_id))
+        except ValueError:
+            with self.engine.begin() as conn:
+                audit(conn, u_id, "TICKET_APPROVAL_REJECTED", "approval", str(approval_id)[:64])
+            return {"status_code": "rejected", "error": "Malformed approval id."}
         title, description = title.strip(), description.strip()
         content_hash = compute_content_hash(eq_id, title, description)
         idemp_hash = compute_idempotency_hash(eq_id, title, content_hash)

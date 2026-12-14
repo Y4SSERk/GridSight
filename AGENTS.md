@@ -8,7 +8,7 @@ This file documents conventions for AI coding assistants working on this reposit
 - **uv** — package manager. Use `uv run` to execute scripts within the virtual environment.
 - **SQLAlchemy 2.x** — sync engine, one shared pool per process (`storage/db.get_engine`). All SQL is parameterized `text()`; no ORM models.
 - **Alembic** — database migrations. Never modify the database schema outside of migrations.
-- **FastAPI** — the single authenticated HTTP boundary (`api/app.py`). Identity and access groups come from the session, never from the client.
+- **FastAPI** — the single authenticated HTTP boundary (`api/app.py`, question routes in `api/queries.py`, shared dependencies in `api/deps.py`). Identity and access groups come from the session, never from the client; `test_every_route_requires_a_session_except_the_public_ones` enforces it for every route.
 - **LangGraph** — workflow orchestration. Bounded state graphs; every loop is capped by the model-call budget and the query deadline.
 - **FastMCP** — MCP tool server (`uv run gridsight mcp`). 3 tools only: `get_equipment_history`, `get_open_tickets`, `create_ticket`; callers authenticate with a session token.
 - **Dependencies** — the runtime includes the model stack (models load lazily, on first use); the web UI (`ui`) and MLflow (`experiment`) are extras.

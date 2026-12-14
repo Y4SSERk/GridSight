@@ -17,7 +17,7 @@ def _rows(loader: str, equipment_id: str) -> list[dict[str, Any]] | None:
     try:
         rows: list[dict[str, Any]] = getattr(c.api(), loader)(equipment_id)
     except ApiError as exc:
-        c._show_api_error(exc, "Could not load the registry")
+        c.show_api_error(exc, "Could not load the registry")
         return None
     return rows
 
@@ -32,7 +32,7 @@ _REF = re.compile(
     r"\[DOC:\s*(?P<doc>[^\]\s]+)\s+REV:\s*(?P<rev>[^\]\s]+)\s+PAGE:\s*(?P<page>[^\]\s]+)"
     r"\s+ELEM:\s*(?P<elem>[^\]]+?)\s*\]"
 )
-_REF_HEAD = re.compile(r"\s*R[ée]f[ée]rences\s*:\s*$", re.IGNORECASE)
+_REF_HEAD = re.compile(r"\s*References\s*:\s*$", re.IGNORECASE)
 
 
 def split_description(text: str) -> tuple[str, list[re.Match[str]]]:
@@ -201,7 +201,6 @@ def history_page() -> None:
             c.empty_state("No intervention recorded for this equipment.")
     else:
         rows = _rows("open_tickets", equipment_id)
-        st.session_state["mcp_open_tickets_data"] = rows
         if rows:
             _ticket_cards(rows)
         elif rows is not None:
@@ -224,7 +223,7 @@ def tickets_page() -> None:
     c.page_header(
         "Tickets",
         "Tickets are drafted by the assistant and created only after you approve them. "
-        "Ask in the assistant, for example: <i>« Prépare un ticket pour… »</i>",
+        "Ask in the assistant, for example: <i>“Create a ticket to…”</i>",
     )
     pending = c.pending_tickets()
     if pending:
@@ -394,7 +393,7 @@ def _document_viewer(document_id: str, title: str, revision: str) -> None:
             pages = _cached_pages(c.api(), token, document_id, revision)
             pdf = _cached_pdf(c.api(), token, document_id, revision)
     except ApiError as exc:
-        c._show_api_error(exc, "Could not open the document")
+        c.show_api_error(exc, "Could not open the document")
         return
     count = len(pages)
     with st.container(

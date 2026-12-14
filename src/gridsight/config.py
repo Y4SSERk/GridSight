@@ -67,6 +67,22 @@ class Settings(BaseSettings):
     # and the thread count changes only the speed, never the answer.
     ollama_num_thread: int = Field(default=0, ge=0)
 
+    # --- Generation chain (cloud first, Ollama as the unlimited, private last resort) ---
+    # Providers tried in order, comma-separated, from: groq, ollama. A cloud provider
+    # without its API key is left out (with a warning). The default keeps everything local.
+    llm_chain: str = "ollama"
+    groq_api_key: str = Field(default="", repr=False)
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    # gpt-oss thinks before answering; "low" keeps that short (fast, and it leaves the token
+    # allowance to the answer). Empty sends no reasoning_effort (for non-reasoning models).
+    cloud_reasoning_effort: str = "low"
+    # Reasoning and answer tokens together (reasoning counts toward this limit).
+    cloud_max_completion_tokens: int = Field(default=2048, ge=256)
+    # Longest wait for one cloud provider before moving on; keep it well under
+    # QUERY_TIMEOUT_SECONDS so Ollama still has time to answer if every cloud provider fails.
+    cloud_timeout_seconds: float = Field(default=30.0, gt=0)
+
     # --- Models (override to trade quality for RAM/latency; compare with `evaluate`) ---
     text_embedding_model: str = "BAAI/bge-m3"
     visual_embedding_model: str = "jinaai/jina-clip-v2"
@@ -88,7 +104,7 @@ class Settings(BaseSettings):
     knowledge_base_dir: str = "data/knowledge_base"
 
     # --- OCR of scanned pages (Tesseract + these language packs; see README) ---
-    ocr_languages: str = "fra+eng"
+    ocr_languages: str = "eng"
 
     # --- Security Secrets ---
     approval_secret_key: str = Field(repr=False)
@@ -114,6 +130,15 @@ class Settings(BaseSettings):
     # --- Telemetry ---
     log_level: str = "INFO"
     log_json: bool = False
+    # LangSmith tracing of the workflow (off by default). When on, every question's graph run,
+    # with the question, the evidence excerpts and the answer, is sent to LANGSMITH_ENDPOINT.
+    # Approval tokens and photo bytes are always redacted; LANGSMITH_HIDE_CONTENT=true also
+    # hides every input and output (only the run tree, timings and errors are sent).
+    langsmith_tracing: bool = False
+    langsmith_api_key: str = Field(default="", repr=False)
+    langsmith_project: str = "gridsight"
+    langsmith_endpoint: str = "https://api.smith.langchain.com"
+    langsmith_hide_content: bool = False
 
     # --- Budget limits per query ---
     # Model calls (one answer + at most one citation repair, with headroom).
@@ -128,6 +153,46 @@ class Settings(BaseSettings):
         if not value.startswith(("http://", "https://")):
             raise ValueError("must be an http:// or https:// URL")
         return value
+
+    @field_validator("groq_base_url", "langsmith_endpoint")
+    @classmethod
+    def _https_only(cls, value: str) -> str:
+        """Cloud APIs receive an API key: never over plain http (or file://, ftp://)."""
+        if not value.startswith("https://"):
+            raise ValueError("must be an https:// URL")
+        return value
+
+    @field_validator("cloud_reasoning_effort")
+    @classmethod
+    def _known_effort(cls, value: str) -> str:
+        if value not in ("", "low", "medium", "high"):
+            raise ValueError("must be low, medium, high or empty")
+        return value
+
+    @property
+    def llm_providers(self) -> list[str]:
+        """The configured generation chain, in order."""
+        return [p.strip().lower() for p in self.llm_chain.split(",") if p.strip()]
+
+    @model_validator(mode="after")
+    def _valid_chain(self) -> Settings:
+        providers = self.llm_providers
+        unknown = sorted(set(providers) - {"groq", "ollama"})
+        if not providers or unknown or len(set(providers)) != len(providers):
+            raise ValueError(
+                "LLM_CHAIN must list groq and/or ollama, each at most once "
+                f"(got {self.llm_chain!r})"
+            )
+        cloud_used = "groq" in providers and bool(self.groq_api_key)
+        if cloud_used and self.cloud_timeout_seconds >= self.query_timeout_seconds:
+            raise ValueError("CLOUD_TIMEOUT_SECONDS must be below QUERY_TIMEOUT_SECONDS")
+        return self
+
+    @model_validator(mode="after")
+    def _tracing_needs_key(self) -> Settings:
+        if self.langsmith_tracing and not self.langsmith_api_key:
+            raise ValueError("LANGSMITH_TRACING=true requires LANGSMITH_API_KEY")
+        return self
 
     @model_validator(mode="after")
     def _reject_weak_secrets(self) -> Settings:

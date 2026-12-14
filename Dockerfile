@@ -12,9 +12,9 @@ COPY alembic.ini ./
 RUN uv sync --frozen --no-dev
 
 FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
-# Tesseract OCR (French + English) for scanned manual pages, used through PyMuPDF.
+# Tesseract OCR (English) for scanned manual pages, used through PyMuPDF.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-fra tesseract-ocr-eng \
+ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
  && rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home --uid 10001 gridsight
 WORKDIR /app

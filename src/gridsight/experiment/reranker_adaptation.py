@@ -5,8 +5,9 @@
 The checkpoint is trained into a candidate directory and evaluated against the pretrained
 reranker on the held-out test split, through the real retrieval pipeline. It is promoted to
 `settings.finetuned_reranker_path` (which the API then loads) only if it clearly improves the
-top-5 ranking (see `promotion_decision`); otherwise it is deleted. Either way the measured comparison is written to
-`<finetuned_reranker_path>.report.json` and, optionally, logged to MLflow.
+top-5 ranking (see `promotion_decision`); otherwise it is deleted. Either way the measured
+comparison is written to `<finetuned_reranker_path>.report.json` and, optionally, logged to
+MLflow.
 """
 
 from __future__ import annotations

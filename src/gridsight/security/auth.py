@@ -109,6 +109,10 @@ class AuthError(PermissionError):
     """Authentication or authorization failure (maps to HTTP 401/403)."""
 
 
+class LoginLockedError(AuthError):
+    """Too many recent failed logins for this account from this client (maps to HTTP 429)."""
+
+
 def audit(
     conn: Connection,
     user_id: UUID | None,
@@ -286,7 +290,7 @@ class AuthService:
         - Failures are audited in their own transaction (never rolled back with the login).
         """
         if self._recent_failures(username, client_ip) >= self.settings.login_max_failures:
-            raise AuthError("Too many failed attempts; try again later")
+            raise LoginLockedError("Too many failed attempts; try again later")
 
         with self.engine.connect() as conn:
             row = (

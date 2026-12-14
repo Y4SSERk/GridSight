@@ -21,7 +21,7 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 # ---------------------------------------------------------------------------
-# MetaData for 'autogenerate' support (not used in M0, placeholder)
+# No ORM metadata: migrations are written by hand, so autogenerate is not used
 # ---------------------------------------------------------------------------
 target_metadata = None
 

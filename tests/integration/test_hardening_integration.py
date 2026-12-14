@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import uuid
-from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -18,20 +18,24 @@ from gridsight.security.auth import AuthError, AuthService
 from gridsight.storage.postgres import PostgresStorageAdapter, RevisionConflictError
 from gridsight.storage.qdrant import QdrantStorageAdapter
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 pytestmark = pytest.mark.integration
 
-PDF = Path("data/knowledge_base/source_pdfs/iea_el_imaging_2018.pdf")
 TECH_ID = uuid.UUID("a0000000-0000-0000-0000-000000000001")
 EQ = "PV-SITE-01"
 
 
-def test_active_revision_cannot_be_overwritten_with_different_content(settings, tmp_path) -> None:
+def test_active_revision_cannot_be_overwritten_with_different_content(
+    settings, tmp_path: Path, reference_pdf: Path
+) -> None:
     pg = PostgresStorageAdapter(settings)
     active = pg.get_active_revision("PV-DOC-001")
     assert active is not None
 
     altered = tmp_path / "altered.pdf"
-    shutil.copy(PDF, altered)
+    shutil.copy(reference_pdf, altered)
     with altered.open("ab") as f:
         f.write(b"\n% different bytes, same label\n")
 
@@ -43,10 +47,10 @@ def test_active_revision_cannot_be_overwritten_with_different_content(settings, 
     after = pg.get_active_revision("PV-DOC-001")
     assert after is not None
     assert after["id"] == active["id"] and after["status"] == "active"
-    assert pg.count_elements_by_revision(after["id"]) > 100
+    assert pg.count_elements_by_revision(after["id"]) >= 15
 
 
-def test_failed_ingestion_leaves_no_orphan_vectors_or_rows(settings) -> None:
+def test_failed_ingestion_leaves_no_orphan_vectors_or_rows(settings, reference_pdf: Path) -> None:
     pipeline = DocumentIngestionPipeline(settings=settings)
     pg = PostgresStorageAdapter(settings)
     qdrant = QdrantStorageAdapter(settings)
@@ -57,7 +61,7 @@ def test_failed_ingestion_leaves_no_orphan_vectors_or_rows(settings) -> None:
         patch.object(pipeline, "postgres", pg),
         pytest.raises(RuntimeError, match="boom"),
     ):
-        pipeline.ingest(PDF, document_id="PV-DOC-001", revision=label)
+        pipeline.ingest(reference_pdf, document_id="PV-DOC-001", revision=label)
 
     with pg.engine.connect() as conn:
         rev_id, status = conn.execute(
@@ -92,7 +96,7 @@ def test_ticket_creation_is_atomic_single_use_and_idempotent(settings) -> None:
     assert token not in stored
 
     # Tampered content is rejected and does NOT consume the approval.
-    bad = svc.create_ticket(EQ, title, desc + " (modifié)", token, appr_id, TECH_ID)
+    bad = svc.create_ticket(EQ, title, desc + " (modified)", token, appr_id, TECH_ID)
     assert bad["status_code"] == "rejected"
 
     created = svc.create_ticket(EQ, title, desc, token, appr_id, TECH_ID)
@@ -164,7 +168,7 @@ def test_login_session_and_permissions(settings) -> None:
             conn.execute(text("DELETE FROM users WHERE id = :u"), {"u": uid})
 
 
-def test_purge_removes_old_superseded_revision_data_only(settings) -> None:
+def test_purge_removes_old_superseded_revision_data_only(settings, reference_pdf: Path) -> None:
     """Scoped to a throwaway document so the developer's real data is never touched."""
     from minio.deleteobjects import DeleteObject
 
@@ -175,17 +179,20 @@ def test_purge_removes_old_superseded_revision_data_only(settings) -> None:
     pipeline = DocumentIngestionPipeline(settings=settings)
     pg = PostgresStorageAdapter(settings)
     qdrant = QdrantStorageAdapter(settings)
-    ids = [pipeline.ingest(PDF, document_id=doc, revision=r).revision_id for r in ("A", "B", "C")]
+    ids = [
+        pipeline.ingest(reference_pdf, document_id=doc, revision=r).revision_id
+        for r in ("A", "B", "C")
+    ]
     try:
         # C active, B superseded (kept: superseded_revisions_kept=1), A superseded (purged).
         report = purge(settings, document_ids=[doc], include_tables=False)
-        assert report["revisions"] == 1 and report["elements"] > 100
+        assert report["revisions"] == 1 and report["elements"] >= 15
         rev_a, rev_b, rev_c = ids
         assert rev_a and rev_b and rev_c
         assert pg.count_elements_by_revision(rev_a) == 0
         assert qdrant.count_revision_points(qdrant.TEXT_COLLECTION, rev_a) == 0
-        assert pg.count_elements_by_revision(rev_b) > 100
-        assert pg.count_elements_by_revision(rev_c) > 100
+        assert pg.count_elements_by_revision(rev_b) >= 15
+        assert pg.count_elements_by_revision(rev_c) >= 15
         assert purge(settings, document_ids=[doc], include_tables=False)["revisions"] == 0
     finally:
         for rid in ids:

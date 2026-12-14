@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import streamlit as st
 
+import gridsight.ui.api_client as _api_client
 from gridsight.security.auth import Principal
 from gridsight.ui.api_client import ApiError
 
@@ -13,7 +14,7 @@ FINAL = {
     "type": "final",
     "blocked": False,
     "answer": (
-        "[UI PREVIEW — mock text] Exemple de réponse citée [1], avec une seconde preuve [2]."
+        "[UI PREVIEW — mock text] Example of a cited answer [1], with a second piece of evidence [2]."
     ),
     "refusal_reason": "",
     "evidence": [
@@ -88,8 +89,11 @@ if "principal" not in st.session_state:
     )
     st.session_state["session_token"] = "preview"
 
-with (
-    patch("gridsight.ui.api_client.ApiClient", return_value=api),
-    patch("gridsight.experiment.tracking.mlflow_is_running", return_value=False),
-):
-    runpy.run_path(r"C:\Users\yasse\Desktop\gridsight\src\gridsight\ui\app.py", run_name="__main__")
+# Patched for the life of the process, not only while this script runs: a click inside an
+# @st.fragment (the ticket approval card) reruns just the fragment, outside this script.
+if not isinstance(_api_client.ApiClient, MagicMock):
+    patch("gridsight.ui.api_client.ApiClient", return_value=api).start()
+    patch("gridsight.experiment.tracking.mlflow_is_running", return_value=False).start()
+_api_client.ApiClient.return_value = api  # this run's mock (reset on every full rerun)
+
+runpy.run_path(r"C:\Users\yasse\Desktop\gridsight\src\gridsight\ui\app.py", run_name="__main__")

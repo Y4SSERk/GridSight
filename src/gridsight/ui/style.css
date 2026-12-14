@@ -336,11 +336,6 @@ div[role="dialog"] h2 { font-family: var(--serif); font-weight: 400; font-size: 
   display: flex; align-items: center; gap: 9px; padding: 6px 4px; font-size: 13.5px; color: var(--ink2);
 }
 .md-row span:last-child { margin-left: auto; font: 11.5px var(--mono); color: var(--muted); }
-.md-tags { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 0 8px; }
-.md-tag {
-  font: 11px var(--mono); color: var(--ink2); border: 1px solid var(--line2); border-radius: 999px;
-  padding: 1px 8px;
-}
 /* account menu: who you are, then what you may access, then Log out (one quiet column) */
 [data-testid="stPopoverBody"][aria-label="Account"] {
   padding: 6px; border-radius: 14px; min-width: 260px;
@@ -1240,8 +1235,6 @@ body:has([aria-label="Close fullscreen"]) [role="tooltip"]:has([data-testid="stT
 [class*="st-key-acts_"] [data-testid="stBaseButton-secondary"]:hover { background: var(--gdim); }
 
 /* source dialog */
-.md-dh b { display: block; font: 400 22px/1.15 var(--serif); color: var(--ink); }
-.md-dh small { display: block; font: 12px var(--mono); color: var(--muted); margin: 4px 0 14px; }
 .md-cite {
   font: 12px var(--mono); color: var(--g); background: var(--gdim); border: 1px solid var(--gline);
   border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere;

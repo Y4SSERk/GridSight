@@ -19,7 +19,7 @@ class TestHybridRetrieval:
         pg = PostgresStorageAdapter(settings=settings, engine=pg_engine)
         retrieval = RetrievalService(settings=settings, postgres=pg)
 
-        query = "Que faire en cas d'alerte critique AL-01 sur le simulateur ?"
+        query = "What should I do on critical alarm AL-01 on the inverter?"
         results = retrieval.search_hybrid(
             query=query,
             document_id="PV-DOC-001",
@@ -47,7 +47,7 @@ class TestHybridRetrieval:
         retrieval = RetrievalService(settings=settings, postgres=pg)
 
         empty_results = retrieval.search_hybrid(
-            query="controleur AL-01",
+            query="controller AL-01",
             access_groups=[],
         )
         assert empty_results == []
@@ -57,7 +57,7 @@ class TestHybridRetrieval:
         pg = PostgresStorageAdapter(settings=settings, engine=pg_engine)
         retrieval = RetrievalService(settings=settings, postgres=pg)
 
-        query = "Architecture PV et topologie de câblage string DC"
+        query = "Plant architecture and string DC wiring topology"
         results = retrieval.search_hybrid(
             query=query,
             document_id="PV-DOC-001",
@@ -81,7 +81,7 @@ class TestHybridRetrieval:
         retrieval = RetrievalService(settings=settings, postgres=pg)
 
         results = retrieval.search_hybrid(
-            query="Procédure de remplacement du contrôleur",
+            query="Replacement procedure of the inverter controller",
             access_groups=["technicians"],
             top_k_rerank=2,
         )
@@ -101,10 +101,10 @@ class TestHybridRetrieval:
         pg = PostgresStorageAdapter(settings=settings, engine=pg_engine)
         retrieval = RetrievalService(settings=settings, postgres=pg)
 
-        # 1. Genuine citation to table ALARM-TAB-01 row on page 5
+        # 1. Genuine citation to the alarm table row on page 5
         genuine_text = (
-            "D'après [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R01], "
-            "le code AL-01 signale un chemin FC dégradé."
+            "According to [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R01], "
+            "alarm AL-01 signals an insulation fault on the DC side."
         )
         report_ok = retrieval.verify_citations(genuine_text)
         assert report_ok.is_valid is True
@@ -113,8 +113,8 @@ class TestHybridRetrieval:
 
         # 2. Tampered page citation (claiming page 1 instead of page 5)
         tampered_text = (
-            "D'après [DOC: PV-DOC-001 REV: 1.1 PAGE: 1 ELEM: P05-TAB01-R01], "
-            "le code AL-01 est décrit ici."
+            "According to [DOC: PV-DOC-001 REV: 1.1 PAGE: 1 ELEM: P05-TAB01-R01], "
+            "alarm AL-01 is described here."
         )
         report_bad = retrieval.verify_citations(tampered_text)
         assert report_bad.is_valid is False

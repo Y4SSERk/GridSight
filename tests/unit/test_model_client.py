@@ -25,14 +25,24 @@ def test_budget_tracker_enforces_maximum_calls():
         tracker.increment()
 
 
+def _only_provider(chain: object) -> object:
+    """The single client of a one-provider chain (the default chain is Ollama alone)."""
+    from gridsight.orchestration.model_chain import ModelChain
+
+    assert isinstance(chain, ModelChain) and chain.names == ["ollama"]
+    return chain._providers[0].client
+
+
 def test_get_model_client_returns_ollama_for_configured_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from unittest.mock import MagicMock
 
     monkeypatch.setattr(OllamaModelClient, "_verify_connectivity", lambda self: None)
-    settings = MagicMock(ollama_base_url="http://ollama:11434/", ollama_model="llama3.2:3b")
-    client = get_model_client(settings)
+    settings = MagicMock(
+        llm_providers=["ollama"], ollama_base_url="http://ollama:11434/", ollama_model="llama3.2:3b"
+    )
+    client = _only_provider(get_model_client(settings))
     assert isinstance(client, OllamaModelClient)
     assert (client.base_url, client.model) == ("http://ollama:11434", "llama3.2:3b")
 
@@ -65,7 +75,9 @@ def test_get_model_client_passes_num_thread(monkeypatch: pytest.MonkeyPatch) -> 
     from unittest.mock import MagicMock
 
     monkeypatch.setattr(OllamaModelClient, "_verify_connectivity", lambda self: None)
-    settings = MagicMock(ollama_base_url="http://ollama:11434", ollama_num_thread=8)
-    client = get_model_client(settings)
+    settings = MagicMock(
+        llm_providers=["ollama"], ollama_base_url="http://ollama:11434", ollama_num_thread=8
+    )
+    client = _only_provider(get_model_client(settings))
     assert isinstance(client, OllamaModelClient)
     assert client.num_thread == 8
