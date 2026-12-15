@@ -65,6 +65,12 @@ class QueryResponse(BaseModel):
     citation_report: CitationReportOut | None = None
 
 
+class TranscriptOut(BaseModel):
+    text: str
+    language: str
+    duration_seconds: float
+
+
 class TicketProposal(BaseModel):
     equipment_id: str = Field(min_length=1, max_length=100)
     title: str = Field(min_length=3, max_length=500)

@@ -79,7 +79,11 @@ def test_parse_keeps_private_user_messages_only() -> None:
         caption="EL", photo=[{"file_id": "small"}, {"file_id": "large", "file_size": 9000}]
     )
     assert parse_update(photo) == IncomingMessage(CHAT, SENDER, "EL", "large", kind="photo")
-    assert parse_update(_update(voice={"file_id": "v"})) == IncomingMessage(
+    voice = _update(voice={"file_id": "v", "duration": 4})
+    assert parse_update(voice) == IncomingMessage(
+        CHAT, SENDER, kind="voice", voice_id="v", duration=4
+    )
+    assert parse_update(_update(sticker={"file_id": "s"})) == IncomingMessage(
         CHAT, SENDER, kind="other"
     )
     assert parse_update(_update(chat_type="group", text="hi")) is None
@@ -142,6 +146,19 @@ def test_photo_is_checked_for_size_and_type() -> None:
         pytest.raises(ValueError, match="Unsupported"),
     ):
         client.download_photo("large")
+
+
+def test_voice_download_accepts_ogg_only() -> None:
+    client = TelegramClient(_settings())
+    info = {"file_path": "voice/file_2.oga", "file_size": 100}
+    ogg = b"OggS" + b"0" * 100
+    with patch("urllib.request.urlopen", side_effect=[_ok(info), _Response(ogg)]):
+        assert client.download_voice("v") == ogg
+    with (
+        patch("urllib.request.urlopen", side_effect=[_ok(info), _Response(JPEG)]),
+        pytest.raises(ValueError, match="Unsupported"),
+    ):
+        client.download_voice("v")
 
 
 # ----------------------------------------------------------------------------- polling
@@ -305,6 +322,49 @@ def test_unreadable_photo_is_reported() -> None:
     messenger.download_photo.side_effect = ValueError("Unsupported image type")
     with patch("gridsight.channels.telegram.ask") as ask:
         assert "could not be read" in _send(bot, messenger, photo_id="x", kind="photo")
+    ask.assert_not_called()
+
+
+def test_voice_message_is_transcribed_and_its_transcript_shown() -> None:
+    bot, messenger, store = _linked()
+    store.links[SENDER] = (USER.user_id, "INV-01")
+    messenger.download_voice.return_value = b"SPEECH:What causes PID?"
+    with patch(
+        "gridsight.channels.telegram.ask", return_value={"final_response": "PID is ..."}
+    ) as ask:
+        reply = _send(bot, messenger, kind="voice", voice_id="v", duration=3)
+    assert ask.call_args.args[1:] == (USER, "What causes PID?", "INV-01", [])
+    assert reply == 'Heard: "What causes PID?"\n\nPID is ...'
+
+
+def test_spoken_approve_is_a_question_never_a_command() -> None:
+    bot, messenger, _ = _linked()
+    approval = {"equipment_id": "INV-01", "title": "t", "description": "d", "token": "x"}
+    state = {"final_response": "Proposed.", "pending_approval": {**approval, "approval_id": "y"}}
+    with patch("gridsight.channels.telegram.ask", return_value=state):
+        _send(bot, messenger, "Open a ticket")
+    messenger.download_voice.return_value = b"SPEECH:/approve"
+    with patch("gridsight.channels.telegram.ask", return_value={"final_response": "?"}) as ask:
+        _send(bot, messenger, kind="voice", voice_id="v", duration=1)
+    assert ask.call_args.args[2] == "/approve"  # handled as a question to the assistant
+    bot.svc.mcp.create_ticket.assert_not_called()
+
+
+def test_long_voice_message_is_refused_before_download() -> None:
+    bot, messenger, _ = _linked()
+    with patch("gridsight.channels.telegram.ask") as ask:
+        reply = _send(bot, messenger, kind="voice", voice_id="v", duration=121)
+    assert "limited to 120 seconds" in reply
+    messenger.download_voice.assert_not_called()
+    ask.assert_not_called()
+
+
+def test_unintelligible_voice_message_is_reported() -> None:
+    bot, messenger, _ = _linked()
+    messenger.download_voice.return_value = b"wind noise"
+    with patch("gridsight.channels.telegram.ask") as ask:
+        reply = _send(bot, messenger, kind="voice", voice_id="v", duration=2)
+    assert reply.startswith("I could not understand the voice message")
     ask.assert_not_called()
 
 

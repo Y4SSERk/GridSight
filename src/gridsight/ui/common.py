@@ -284,7 +284,8 @@ def remember_conversation(title: str) -> None:
 def new_conversation() -> None:
     st.session_state["messages"] = []
     st.session_state["conversation_id"] = uuid.uuid4().hex
-    st.session_state.pop("composer_error", None)
+    for key in ("composer_error", "composer_hint", "voice_images"):
+        st.session_state.pop(key, None)
 
 
 def open_conversation(conv_id: str) -> None:

@@ -14,7 +14,9 @@ server-side at each message (a deactivated account stops answering at once).
 
 Commands (with or without the leading slash): ``help``, ``link <code>``, ``unlink``,
 ``equipment <ID>`` / ``equipment none``, ``approve`` / ``cancel`` (a ticket proposal). Anything
-else, and photos (with an optional caption), is a question for the assistant. Group chats are
+else, photos (with an optional caption) and voice messages are questions for the assistant. A
+voice message is transcribed locally and its transcript is shown above the answer; it is always
+a question, never a command, so a spoken "approve" cannot create a ticket. Group chats are
 ignored: answers can carry restricted maintenance data.
 
 Tickets keep their human-in-the-loop: the assistant only proposes one, and the ticket is
@@ -42,8 +44,10 @@ from uuid import UUID, uuid5
 
 from sqlalchemy import text
 
+from gridsight import speech
 from gridsight.api.limits import QueryRateLimiter
 from gridsight.application import ask
+from gridsight.inference import ModelBusyError
 from gridsight.security.auth import AuthError, audit
 
 if TYPE_CHECKING:
@@ -76,7 +80,8 @@ _NAMESPACE = UUID("7d0c0a40-3f43-4c69-8d0e-6c8f3c2c7a11")  # rate-limit keys for
 
 HELP_TEXT = (
     "GridSight answers PV maintenance questions from the documentation, with page citations.\n\n"
-    "- Ask a question, or send an inspection photo (with a caption if you like).\n"
+    "- Ask a question by text or voice message, or send an inspection photo (with a caption "
+    "if you like).\n"
     "- /equipment INV-01: ask about one equipment (maintenance history, tickets). "
     "/equipment none: stop.\n"
     "- /approve or /cancel: confirm or drop a ticket proposal.\n"
@@ -98,7 +103,9 @@ class IncomingMessage:
     sender: str  # the Telegram user id, digits
     text: str = ""
     photo_id: str = ""  # file_id of the largest size of a photo
-    kind: str = "text"  # text | photo | other
+    kind: str = "text"  # text | photo | voice | other
+    voice_id: str = ""  # file_id of a voice message
+    duration: int = 0  # of a voice message, in seconds (as Telegram reports it)
 
 
 def parse_update(update: dict[str, Any]) -> IncomingMessage | None:
@@ -124,6 +131,16 @@ def parse_update(update: dict[str, Any]) -> IncomingMessage | None:
             str(photos[-1].get("file_id", "")),
             kind="photo",
         )
+    voice = message.get("voice")
+    if isinstance(voice, dict) and voice.get("file_id"):
+        duration = voice.get("duration")
+        return IncomingMessage(
+            chat_id,
+            str(user_id),
+            kind="voice",
+            voice_id=str(voice["file_id"]),
+            duration=duration if isinstance(duration, int) else 0,
+        )
     return IncomingMessage(chat_id, str(user_id), kind="other")
 
 
@@ -138,6 +155,8 @@ class Messenger(Protocol):
     def send_text(self, chat_id: int, body: str) -> None: ...
 
     def download_photo(self, file_id: str) -> bytes: ...
+
+    def download_voice(self, file_id: str) -> bytes: ...
 
 
 class TelegramClient:
@@ -182,20 +201,30 @@ class TelegramClient:
         self._call("sendMessage", {"chat_id": chat_id, "text": body[:MAX_REPLY_CHARS]})
 
     def download_photo(self, file_id: str) -> bytes:
+        data = self._download(file_id, "Photo")
+        if not data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")) and data[8:12] != b"WEBP":
+            raise ValueError("Unsupported image type")
+        return data
+
+    def download_voice(self, file_id: str) -> bytes:
+        data = self._download(file_id, "Voice message")
+        if not data.startswith(b"OggS"):  # Telegram voice messages are Ogg Opus
+            raise ValueError("Unsupported voice message format")
+        return data
+
+    def _download(self, file_id: str, what: str) -> bytes:
         info = self._call("getFile", {"file_id": file_id})
         path = str(info.get("file_path", ""))
         if not path or ".." in path or int(info.get("file_size") or 0) > MAX_MEDIA_BYTES:
-            raise ValueError("Photo unavailable or too large")
+            raise ValueError(f"{what} unavailable or too large")
         url = f"{TELEGRAM_API}/file/bot{self._token}/{path}"
         try:
             with urllib.request.urlopen(url, timeout=_HTTP_TIMEOUT) as resp:  # noqa: S310  # nosec B310
                 data: bytes = resp.read(MAX_MEDIA_BYTES + 1)
         except urllib.error.URLError as exc:
-            raise RuntimeError(f"Photo download failed: {getattr(exc, 'code', exc)}") from None
+            raise RuntimeError(f"{what} download failed: {getattr(exc, 'code', exc)}") from None
         if len(data) > MAX_MEDIA_BYTES:
-            raise ValueError("Photo too large")
-        if not data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")) and data[8:12] != b"WEBP":
-            raise ValueError("Unsupported image type")
+            raise ValueError(f"{what} too large")
         return data
 
 
@@ -390,7 +419,9 @@ class TelegramBot:
         except AuthError:
             return "Your GridSight account is inactive. Ask an administrator."
         if msg.kind == "other":
-            return "Only text messages and photos are supported. Send /help for the commands."
+            return (
+                "Only text, photos and voice messages are supported. Send /help for the commands."
+            )
         word = _WORD.match(msg.text) if msg.kind == "text" else None
         if word:
             return self._command(word.group(1).lower(), msg.sender, user)
@@ -452,25 +483,45 @@ class TelegramBot:
         self.store.set_equipment(sender, eq_id)
         return f"Questions now concern {eq_id}."
 
+    def _download_media(self, msg: IncomingMessage) -> tuple[list[bytes], bytes] | str:
+        """The message's photo or voice recording, or the reply explaining why there is none."""
+        try:
+            if msg.kind == "photo":
+                return [self.messenger.download_photo(msg.photo_id)], b""
+            if msg.kind == "voice":
+                limit = self.svc.settings.speech_max_seconds
+                if msg.duration > limit:
+                    return f"Voice messages are limited to {limit} seconds."
+                return [], self.messenger.download_voice(msg.voice_id)
+        except (ValueError, RuntimeError, OSError) as exc:
+            logger.warning("Telegram %s not downloaded: %s", msg.kind, exc)
+            if msg.kind == "photo":
+                return "The photo could not be read (JPEG, PNG or WebP up to 8 MB)."
+            return "The voice message could not be downloaded."
+        return HELP_TEXT if not msg.text.strip() else ([], b"")
+
     def _question(self, msg: IncomingMessage, user: Principal, equipment_id: str) -> str:
         wait = self.query_limiter.retry_after(user.user_id)
         if wait:
             return f"Too many questions. Wait {wait} seconds before asking again."
-        images: list[bytes] = []
-        if msg.kind == "photo":
-            try:
-                images.append(self.messenger.download_photo(msg.photo_id))
-            except (ValueError, RuntimeError, OSError) as exc:
-                logger.warning("Telegram photo not downloaded: %s", exc)
-                return "The photo could not be read (JPEG, PNG or WebP up to 8 MB)."
-        if not msg.text.strip() and not images:
-            return HELP_TEXT
+        media = self._download_media(msg)
+        if isinstance(media, str):
+            return media
+        images, audio = media
         if not self._slots.acquire(blocking=False):
             return BUSY_TEXT
         try:
+            question = msg.text
+            if audio:
+                try:
+                    question = speech.transcribe_before(self.svc.settings, audio).text
+                except speech.AudioRejectedError as exc:
+                    return f"I could not understand the voice message: {exc}."
+                except ModelBusyError:
+                    return BUSY_TEXT
             if equipment_id and not user.can(equipment_id, "read"):
                 equipment_id = ""  # access was revoked since it was chosen
-            state = ask(self.svc, user, msg.text[:2000], equipment_id, images)
+            state = ask(self.svc, user, question[:2000], equipment_id, images)
         finally:
             self._slots.release()
         if state.get("overloaded"):
@@ -483,4 +534,6 @@ class TelegramBot:
                 self._pending[user.user_id] = _PendingTicket(
                     dict(pending), time.monotonic() + APPROVAL_TTL_SECONDS
                 )
-        return format_answer(state)
+        answer = format_answer(state)
+        # The transcript first: a misheard question explains an off-target answer.
+        return f'Heard: "{question}"\n\n{answer}' if audio else answer

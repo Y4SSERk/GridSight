@@ -1,4 +1,5 @@
-"""The question endpoints: ask (/query), ask with a live stream (/query/stream), stop a run.
+"""The question endpoints: ask (/query), ask with a live stream (/query/stream), stop a run,
+and turn a spoken question into text (/transcribe).
 
 Admission control, the per-user quota and the stoppable-run registry are applied here, before
 the workflow (`gridsight.application.ask`) runs in a worker thread.
@@ -15,9 +16,11 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
+from gridsight import speech
 from gridsight.api.deps import SvcDep, UserDep
-from gridsight.api.schemas import QueryResponse, query_response
+from gridsight.api.schemas import QueryResponse, TranscriptOut, query_response
 from gridsight.application import ask, ask_streaming
+from gridsight.inference import ModelBusyError
 from gridsight.security.auth import AuthError
 
 if TYPE_CHECKING:
@@ -174,6 +177,36 @@ async def _answer_events(
     except Exception:
         logger.exception("Streaming query failed")
         yield _ndjson({"type": "error", "status": 500, "detail": "Internal error"})
+
+
+@router.post("/transcribe", response_model=TranscriptOut)
+async def transcribe(
+    request: Request, user: UserDep, svc: SvcDep, audio: Annotated[UploadFile, File()]
+) -> TranscriptOut:
+    """Turn a spoken question into text (WAV, Ogg, WebM, MP3, M4A; <= 8 MB and
+    SPEECH_MAX_SECONDS).
+
+    Clients show the transcript for correction, then send it to /query like a typed question,
+    so the guard and the audit apply to the words actually asked. Counts against the quota.
+    """
+    content_type = (audio.content_type or "").split(";")[0].strip()
+    if not content_type.startswith("audio/") and content_type != "video/webm":
+        raise HTTPException(415, f"Unsupported audio type {content_type}")
+    data = await audio.read(speech.MAX_AUDIO_BYTES + 1)
+    if len(data) > speech.MAX_AUDIO_BYTES:
+        raise HTTPException(413, "Recording too large")
+    slots = _query_slots(request)
+    _check_rate_limit(request, user)
+    async with slots:
+        try:
+            heard = await run_in_threadpool(speech.transcribe_before, svc.settings, data)
+        except speech.AudioRejectedError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except ModelBusyError as exc:
+            raise HTTPException(503, "Assistant busy, retry shortly", _RETRY_AFTER) from exc
+    return TranscriptOut(
+        text=heard.text, language=heard.language, duration_seconds=heard.duration_seconds
+    )
 
 
 @router.post("/query/{query_id}/cancel", status_code=204)

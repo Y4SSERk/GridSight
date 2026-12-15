@@ -13,6 +13,7 @@ import streamlit as st
 
 from gridsight.ui import common as c
 from gridsight.ui import jobs
+from gridsight.ui.api_client import ApiError
 from gridsight.ui.evidence import render_sources, render_verification, with_citation_pills
 from gridsight.ui.ticket_approval import draft_from_answer, render_ticket
 
@@ -354,12 +355,37 @@ def _context_bar(user: Principal) -> str:
             )
     error = st.session_state.get("composer_error")
     if error:
-        c.card("neutral", "Photos not sent", c.esc(error))
+        c.card("neutral", "Not sent", c.esc(error))
+    hint = st.session_state.get("composer_hint")
+    if hint:
+        st.caption(f":material/mic: {hint}")
     st.caption(
         "Answers come only from your manuals and are checked before you see them. "
         "GridSight never writes to equipment."
     )
     return equipment_id
+
+
+def _transcribe_into_composer(typed: str, images: list[tuple[str, bytes]], audio: Any) -> None:
+    """Put the recording's transcript in the composer for the user to check, then rerun.
+
+    It is not sent as is: a misheard equipment code would change the whole answer. Photos
+    attached to the recording wait in the session and go with the checked question.
+    """
+    try:
+        heard = c.api().transcribe(audio.getvalue(), audio.type or "audio/wav")
+    except ApiError as exc:
+        st.session_state["composer_error"] = c.describe_api_error(exc, "Voice message")
+        heard = ""
+    else:
+        st.session_state.pop("composer_error", None)
+        st.session_state["composer_hint"] = "Check the transcript, then press Enter to send it." + (
+            f" {len(images)} photo(s) will go with it." if images else ""
+        )
+    st.session_state["composer_transcript"] = f"{typed} {heard}".strip()
+    if images:
+        st.session_state["voice_images"] = images
+    st.rerun()
 
 
 def render_page() -> None:
@@ -370,10 +396,16 @@ def render_page() -> None:
 
     conv_id = st.session_state.get("conversation_id")
     busy = jobs.running(conv_id) is not None
+    # A transcript waits in the composer for the user to check it; the widget's value can only
+    # be set before the widget is drawn, hence the hand-over through another key.
+    transcript = st.session_state.pop("composer_transcript", None)
+    if transcript is not None:
+        st.session_state["composer"] = transcript
     submitted = st.chat_input(
         "Writing the answer…" if busy else "Ask a question about the equipment…",
         accept_file="multiple",
         file_type=list(c.ALLOWED_IMAGE_EXTENSIONS),
+        accept_audio=True,
         key="composer",
         disabled=busy,
     )
@@ -394,6 +426,10 @@ def render_page() -> None:
     if submitted is not None:
         question = (submitted.text or "").strip()
         images, errors = c.validate_uploaded_images(list(submitted.files or []))
+        images += st.session_state.pop("voice_images", [])  # sent along with a recording
+        st.session_state.pop("composer_hint", None)
+        if submitted.audio is not None and not errors:
+            _transcribe_into_composer(question, images, submitted.audio)
         if len(images) > c.MAX_IMAGES:
             errors.append(f"Up to {c.MAX_IMAGES} photos per question ({len(images)} attached).")
         if errors:

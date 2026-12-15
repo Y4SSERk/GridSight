@@ -173,6 +173,13 @@ class ApiClient:
         except httpx.HTTPError as exc:
             raise ApiError(0, f"API unreachable at {self.base_url} ({exc})") from exc
 
+    def transcribe(self, audio: bytes, content_type: str = "audio/wav") -> str:
+        """The text of a spoken question, for the user to check before sending it."""
+        ext = content_type.split("/")[-1].split(";")[0] or "wav"
+        files = {"audio": (f"question.{ext}", audio, content_type)}
+        resp = self._request("POST", "/transcribe", files=files, timeout=_STREAM_TIMEOUT)
+        return str(resp.json()["text"])
+
     def cancel_query(self, query_id: str) -> None:
         """Stop one of this user's running queries; its stream then ends with "cancelled"."""
         self._request("POST", f"/query/{quote(query_id, safe='')}/cancel")

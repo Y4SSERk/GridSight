@@ -324,3 +324,34 @@ def test_logout_returns_to_login() -> None:
         at.button(key="btn_logout").click().run()
         api.logout.assert_called_once_with()
         assert _on_login_page(at)
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_recording_is_transcribed_into_the_composer_for_checking(failure: bool) -> None:
+    """A recording is never sent as is: its transcript waits in the composer, photos too."""
+    from gridsight.ui import chat
+
+    recording = MagicMock(type="audio/wav")
+    recording.getvalue.return_value = b"RIFF..."
+    api = MagicMock()
+    if failure:
+        api.transcribe.side_effect = ApiError(422, "No speech was recognised")
+    else:
+        api.transcribe.return_value = "string 3 trips at noon"
+    state: dict[str, Any] = {}
+    photo = [("el.png", b"\x89PNG")]
+    with (
+        patch.object(chat.st, "session_state", state),
+        patch.object(chat.st, "rerun") as rerun,
+        patch.object(chat.c, "api", return_value=api),
+    ):
+        chat._transcribe_into_composer("Why does", photo, recording)
+    api.transcribe.assert_called_once_with(b"RIFF...", "audio/wav")
+    rerun.assert_called_once()
+    assert state["voice_images"] == photo
+    if failure:
+        assert state["composer_transcript"] == "Why does"  # the typed words are kept
+        assert "No speech" in state["composer_error"]
+    else:
+        assert state["composer_transcript"] == "Why does string 3 trips at noon"
+        assert "1 photo(s) will go with it" in state["composer_hint"]

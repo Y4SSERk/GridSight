@@ -102,9 +102,10 @@ LANGSMITH_PROJECT=gridsight
 
 ### Telegram
 
-Technicians can ask GridSight from Telegram, text or inspection photo, and get the cited answer
-back. The API polls Telegram's Bot API (long polling) from a background thread, so nothing is
-exposed to the internet: no webhook, no public URL, no tunnel. Telegram bots are free.
+Technicians can ask GridSight from Telegram, by text, voice message or inspection photo, and get
+the cited answer back. The API polls Telegram's Bot API (long polling) from a background
+thread, so nothing is exposed to the internet: no webhook, no public URL, no tunnel. Telegram
+bots are free.
 
 - **Identity:** a Telegram account is not a credential. Each technician links theirs once: in
   the web app, account menu > **Link Telegram** gives a one-time code (10 minutes), which they
@@ -123,6 +124,29 @@ exposed to the internet: no webhook, no public URL, no tunnel. Telegram bots are
   end-to-end encrypted). Photos are downloaded to GridSight for retrieval only.
 
 Setup is in "Telegram setup" at the end of this README.
+
+### Voice questions
+
+Technicians can ask by voice: the microphone in the web app's composer, or a voice message in
+Telegram. The recording is transcribed on the API host with
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper) (`small`, int8, CPU; French and
+English), then asked like a typed question: the safety guard, citations, quota and audit apply
+to the transcript. Audio is never stored and never sent to another service.
+
+- **Web app:** the transcript lands in the composer; the technician checks it (a misheard
+  equipment code changes the whole answer) and presses Enter. Photos attached to the recording
+  go with it.
+- **Telegram:** the answer starts with `Heard: "..."`. A voice message is always a question,
+  never a command: a spoken "approve" cannot create a ticket.
+- **API:** `POST /transcribe` (multipart `audio`: WAV, Ogg, WebM, MP3, M4A; at most 8 MB and
+  `SPEECH_MAX_SECONDS`, 120 s by default) returns `{"text", "language", "duration_seconds"}`.
+  It counts against the per-user quota, so a spoken web question costs two.
+- **Speed:** measured on a 4-core laptop CPU, a 5-7 s question takes about 8-9 s, half of it
+  detecting the language; `SPEECH_LANGUAGE=fr` (or `en`) skips that step. The model (~480 MB)
+  downloads on first use. On 4 questions synthesized with Windows text-to-speech (3 English,
+  1 French), each as WAV and as Ogg Opus, all 8 transcripts were word-perfect, including
+  "MPPT" and "string 3". Clean synthetic speech is the easy case: field recordings with wind
+  and inverter noise are untested.
 
 ### Evaluation
 

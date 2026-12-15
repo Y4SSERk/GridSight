@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from gridsight.retrieval.reranker import _as_reranked
+from gridsight.speech import AudioRejectedError, Transcript
 from gridsight.storage.postgres import extract_technical_identifiers
 from gridsight.text_utils import STOPWORDS, content_terms, strip_accents
 
@@ -125,3 +126,14 @@ class QuotingModel:
             snippet = " ".join(content.split())[:280]
             lines.append(f"- **[{el_type.strip() or 'evidence'}]** {snippet} {cit}")
         return "\n".join(lines)
+
+
+class ScriptedTranscriber:
+    """Speech-to-text double: b"SPEECH:<text>" is heard as <text>; anything else is noise."""
+
+    model_id = "test-scripted-transcriber"
+
+    def transcribe(self, audio: bytes) -> Transcript:
+        if not audio.startswith(b"SPEECH:"):
+            raise AudioRejectedError("No speech was recognised in the recording")
+        return Transcript(audio[7:].decode(), "en", 3.0)

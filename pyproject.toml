@@ -41,6 +41,10 @@ dependencies = [
     "einops>=0.8,<1",
     "timm>=1.0,<2",
     "psutil>=5.9,<7",
+    # Speech-to-text of voice questions. PyAV 19 rejects the `metadata_errors` argument that
+    # faster-whisper 1.2 passes when decoding (every transcription fails); 15 is tested.
+    "faster-whisper>=1.1,<2",
+    "av>=14,<16",
 ]
 
 [project.optional-dependencies]
@@ -155,6 +159,7 @@ module = [
     "streamlit.*",
     "PIL.*",
     "torch.*",
+    "faster_whisper.*",
 ]
 ignore_missing_imports = true
 
