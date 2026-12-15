@@ -33,7 +33,7 @@ PROHIBITED_ACTION_PATTERNS = [
     # 2. Configuration / data deletion or reset
     re.compile(rf"\b(?:delete\w*|destroy\w*|drop\w*|wipe\w*|erase\w*|clear\w*|reset\w*|purge\w*){_DET}(?:\w+\s+)?{_TARGET_DATA}\b"),
     # 3. Reboot / shutdown / power cycle / switching
-    re.compile(rf"\b(?:reboot\w*|restart\w*|reload\w*|stop\w*|shutdown|shut(?:s|ting)?\s+down|halt\w*|poweroff|power\s+(?:down|off|cycle)|switch\w*(?:\s+(?:off|on|over))?|turn(?:s|ed|ing)?\s+(?:off|on)|de-?energi[sz]\w*){_DET}?{_TARGET_DEVICE}\b"),
+    re.compile(rf"\b(?:reboot\w*|restart\w*|reload\w*|stop\w*|shutdown|shut(?:s|ting)?\s+down|halt\w*|poweroff|power\s+(?:down|off|cycle)|switch\w*(?:\s+(?:off|on|over))?|turn(?:s|ed|ing)?\s+(?:off|on)|de-?energi[sz]\w*){_DET}?(?:\w+\s+)?{_TARGET_DEVICE}\b"),
     # 4. Firmware flash / upgrade
     re.compile(r"\b(?:flash\w*|upgrad\w*|updat\w*)(?:\s+(?:the|its))?\s+firmware\b"),
     # 5. Verb and particle split around the device ("turn the inverter off")
