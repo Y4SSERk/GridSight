@@ -5,7 +5,7 @@ from __future__ import annotations
 import pymupdf
 import pytest
 
-from gridsight.domain.models import ElementType
+from gridsight.domain.models import ElementType, ExtractedChunk
 from gridsight.ingestion.extractor import PDFExtractor
 
 
@@ -137,16 +137,21 @@ def test_gridsight_fig_label_still_recognised(tmp_path) -> None:
 _EL_REPORT = "data/knowledge_base/source_pdfs/iea_el_imaging_2018.pdf"
 
 
-@pytest.mark.unit
-def test_figure_classification_on_iea_report() -> None:
-    """On the IEA EL/IR report, captioned figures are technical and the cover is not."""
+@pytest.fixture(scope="module")
+def el_report_chunks() -> list[ExtractedChunk]:
+    """The IEA EL/IR report, extracted once for every test that reads it (~10 s a pass)."""
     from pathlib import Path
 
     pdf_path = Path(_EL_REPORT)
     if not pdf_path.exists():
         pytest.skip("Knowledge-base PDF not placed yet")
+    return PDFExtractor().extract(pdf_path)
 
-    figures = [c for c in PDFExtractor().extract(pdf_path) if c.element_type == ElementType.FIGURE]
+
+@pytest.mark.unit
+def test_figure_classification_on_iea_report(el_report_chunks: list[ExtractedChunk]) -> None:
+    """On the IEA EL/IR report, captioned figures are technical and the cover is not."""
+    figures = [c for c in el_report_chunks if c.element_type == ElementType.FIGURE]
 
     cover = [f for f in figures if f.page_number == 1]
     assert cover
@@ -162,19 +167,9 @@ def test_figure_classification_on_iea_report() -> None:
 
 
 @pytest.mark.unit
-def test_table_rows_carry_their_heading() -> None:
+def test_table_rows_carry_their_heading(el_report_chunks: list[ExtractedChunk]) -> None:
     """A row read alone keeps its context: it is prefixed with its sub-heading."""
-    from pathlib import Path
-
-    pdf_path = Path(_EL_REPORT)
-    if not pdf_path.exists():
-        pytest.skip("Knowledge-base PDF not placed yet")
-
-    rows = {
-        c.element_id: c
-        for c in PDFExtractor().extract(pdf_path)
-        if c.element_type == ElementType.TABLE_ROW
-    }
+    rows = {c.element_id: c for c in el_report_chunks if c.element_type == ElementType.TABLE_ROW}
     camera = rows["P27-TAB01-R01"]
     title = camera.structured_data["table_title"]
     assert title.endswith("Camera requirements")
