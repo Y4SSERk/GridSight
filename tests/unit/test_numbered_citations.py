@@ -139,3 +139,13 @@ def test_clean_model_answer_removes_echoed_scaffolding() -> None:
 def test_repeated_citations_are_collapsed() -> None:
     out, _ = _expand("AL-01 [1][1] puis [1] [1].")
     assert out == f"AL-01 {C1} puis {C1}."
+
+
+def test_canonical_citation_accepts_a_reprocessed_revision_label() -> None:
+    """`ingest-kb --reprocess` labels revisions "1.0+<timestamp>": they must still parse."""
+    from gridsight.retrieval.citation import CANONICAL_CITATION_PATTERN
+
+    text = "Undersized diodes fail [DOC: IEA-PVPS-FS REV: 1.0+202612141937 PAGE: 51 ELEM: P51-R06]."
+    match = CANONICAL_CITATION_PATTERN.search(text)
+    assert match is not None
+    assert match["rev"] == "1.0+202612141937" and match["elem_id"] == "P51-R06"

@@ -16,7 +16,10 @@ FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd3190
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
  && rm -rf /var/lib/apt/lists/*
-RUN useradd --create-home --uid 10001 gridsight
+# The model cache exists in the image, owned by the app user, so that the hfcache volume
+# mounted on it starts writable (Docker would otherwise create it owned by root).
+RUN useradd --create-home --uid 10001 gridsight \
+ && install -d -o gridsight -g gridsight /home/gridsight/.cache/huggingface
 WORKDIR /app
 COPY --from=build --chown=gridsight:gridsight /app /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 LOG_JSON=true

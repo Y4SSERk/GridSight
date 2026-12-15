@@ -6,6 +6,7 @@ Run periodically (e.g. nightly cron / scheduled task):  uv run gridsight purge
 - approvals: expired or consumed rows older than one day that no ticket references
   (tickets keep their approval link for traceability).
 - audit_log: rows older than `audit_retention_days`.
+- telegram_link_codes: expired codes.
 - revisions: for FAILED revisions and SUPERSEDED revisions beyond the most recent
   `superseded_revisions_kept` per document, delete their Qdrant points, MinIO assets and element
   rows. The revision row itself is kept (marked `purged_at`) as a lightweight history.
@@ -20,6 +21,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from gridsight.config import Settings, get_settings
+from gridsight.storage.db import get_engine
 from gridsight.storage.minio import MinIOStorageAdapter
 from gridsight.storage.postgres import PostgresStorageAdapter
 from gridsight.storage.qdrant import QdrantStorageAdapter
@@ -48,6 +50,7 @@ def _purge_tables(conn: Connection, retention_days: int) -> dict[str, int]:
             "DELETE FROM audit_log WHERE event_time < NOW() - make_interval(days => :d)",
             d=retention_days,
         ),
+        "telegram_link_codes": count("DELETE FROM telegram_link_codes WHERE expires_at < NOW()"),
     }
 
 
@@ -89,7 +92,8 @@ def purge(
     the sessions/approvals/audit purge (both used to scope tests).
     """
     cfg = settings or get_settings()
-    pg = PostgresStorageAdapter(cfg)
+    # The owner: the runtime role cannot delete audit records (append-only).
+    pg = PostgresStorageAdapter(cfg, engine=get_engine(cfg, owner=True))
     qdrant = QdrantStorageAdapter(cfg)
     minio = MinIOStorageAdapter(cfg)
 

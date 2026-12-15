@@ -27,6 +27,10 @@ def _engine_for(dsn: str) -> Engine:
     )
 
 
-def get_engine(settings: Settings) -> Engine:
-    """Return the shared engine for these settings; adapters must not create their own pools."""
-    return _engine_for(settings.postgres_dsn)
+def get_engine(settings: Settings, *, owner: bool = False) -> Engine:
+    """Return the shared engine for these settings; adapters must not create their own pools.
+
+    The runtime role (POSTGRES_APP_USER) when configured; `owner=True` for the few jobs that
+    need the schema owner (retention purge of the append-only audit log).
+    """
+    return _engine_for(settings.postgres_dsn if owner else settings.runtime_dsn)

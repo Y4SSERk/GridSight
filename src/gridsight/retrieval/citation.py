@@ -17,8 +17,9 @@ if TYPE_CHECKING:
     from gridsight.storage.postgres import PostgresStorageAdapter
 
 # Canonical citation pattern: [DOC: IEA-PVPS-EL-2018 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R02]
+# (a reprocessed revision is labelled "1.1+202612141530": REV accepts "+")
 CANONICAL_CITATION_PATTERN = re.compile(
-    r"\[DOC:\s*(?P<doc_id>[A-Z0-9_-]+)\s+REV:\s*(?P<rev>[A-Z0-9_.-]+)\s+PAGE:\s*(?P<page>\d+)"
+    r"\[DOC:\s*(?P<doc_id>[A-Z0-9_-]+)\s+REV:\s*(?P<rev>[A-Z0-9_.+-]+)\s+PAGE:\s*(?P<page>\d+)"
     r"\s+ELEM:\s*(?P<elem_id>[A-Z0-9_-]+)\]",
     re.IGNORECASE,
 )

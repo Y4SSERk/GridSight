@@ -1,6 +1,6 @@
 """Evaluation harness: retrieval quality, answer exactness, citations, safety and abstention.
 
-Cases (JSON dataset supplied by the caller; none ships until the GridSight corpus is curated):
+Cases (JSON dataset; `data/evaluation/gridsight_eval_v1.json` is annotated on the knowledge base):
 - retrieval: Recall@5, nDCG@5, MRR@10 on hybrid retrieval vs. relevant element IDs; then the
   full workflow answer is checked for required keywords (exactness) and citation validity.
 - guard:     the workflow must refuse (deterministic guard, zero model calls).
@@ -105,7 +105,7 @@ class EvaluationReport:
 
 
 def load_dataset(path: str | Path) -> dict[str, Any]:
-    """Load a JSON evaluation dataset (no built-in set: the GridSight corpus has none yet)."""
+    """Load a JSON evaluation dataset (see `data/evaluation/`)."""
     raw = Path(path).read_text(encoding="utf-8")
     data: dict[str, Any] = json.loads(raw)
     return data
@@ -126,7 +126,10 @@ def _eval_retrieval(
     hits = retrieval.search_hybrid(
         query=case["query"], access_groups=groups, limit_per_channel=10, top_k_rerank=10
     )
-    ids = [h.element_id for h in hits]
+    # Element ids repeat across documents (every report has a P05-PARA-01): a relevant id
+    # written DOCUMENT/ELEMENT only matches that document's element.
+    qualified = any("/" in r for r in relevant)
+    ids = [f"{h.document_id}/{h.element_id}" if qualified else h.element_id for h in hits]
     metrics = {
         "recall_at_5": recall_at_k(ids, relevant, 5),
         "ndcg_at_5": ndcg_at_k(ids, relevant, 5),

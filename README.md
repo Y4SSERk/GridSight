@@ -7,7 +7,9 @@ MCP tools.
 ## Status
 
 Implemented: ingestion, hybrid retrieval (PostgreSQL + Qdrant + MinIO), citation verification,
-LangGraph orchestration, approval-gated tickets, MCP tools, the API and the Streamlit UI.
+LangGraph orchestration, approval-gated tickets, MCP tools, the API, the Streamlit UI, a
+Telegram channel, optional LangSmith tracing, and an evaluation set annotated
+on the knowledge base.
 The knowledge base below is catalogued; ingest it before first use.
 
 Planned, not implemented: a deep-learning anomaly detector for electroluminescence images.
@@ -32,7 +34,12 @@ unchanged files):
 uv run alembic upgrade head
 uv run gridsight ingest-kb                                   # all documents
 uv run gridsight ingest-kb --only IEA-PVPS-OM-2022           # a single one
+uv run gridsight ingest-kb --reprocess                       # after an extractor change
 ```
+
+An active revision is never modified. `--reprocess` extracts an unchanged file again as a new
+revision labelled `<revision>+<UTC timestamp>` (written back to the manifest), which replaces the
+active one once validated.
 
 A single PDF can still be ingested by hand with `uv run gridsight ingest <file> --document-id ...`.
 
@@ -93,104 +100,123 @@ LANGSMITH_PROJECT=gridsight
   `LANGSMITH_TRACING` variable set elsewhere in the process cannot turn LangSmith's default
   client, which redacts nothing, back on.
 
-## Security
+### Telegram
 
-What protects a deployment, and what the operator still has to do.
+Technicians can ask GridSight from Telegram, text or inspection photo, and get the cited answer
+back. The API polls Telegram's Bot API (long polling) from a background thread, so nothing is
+exposed to the internet: no webhook, no public URL, no tunnel. Telegram bots are free.
 
-### Exposure and TLS
+- **Identity:** a Telegram account is not a credential. Each technician links theirs once: in
+  the web app, account menu > **Link Telegram** gives a one-time code (10 minutes), which they
+  send as `/link <code>` to the bot, or open with one tap through the `t.me` link shown. Questions
+  then run with that account's role and equipment permissions, re-read at every message. Only
+  an HMAC of the Telegram user id is stored.
+- **Commands:** `/help`, `/equipment INV-01` / `/equipment none`, `/approve` / `/cancel` (a
+  ticket proposal), `/unlink`. Anything else is a question; a photo's caption is its question.
+- **Tickets** keep the human approval: the assistant only proposes; the ticket is created when
+  the same user replies `/approve` within 5 minutes. The approval token never appears in a
+  message.
+- **Security:** private chats only (group messages are ignored); link attempts are limited to 5
+  per 15 minutes per account; questions count against the same per-user quota as the web app;
+  the bot token never appears in logs.
+- **Privacy:** the question and answer go through Telegram's servers (bot chats are not
+  end-to-end encrypted). Photos are downloaded to GridSight for retrieval only.
 
-- Infrastructure ports (PostgreSQL, Qdrant REST, MinIO, MLflow) are published on `127.0.0.1`
-  only. The Qdrant gRPC port is not published (GridSight uses REST).
-- With `--profile app`, the `proxy` service (Caddy) terminates TLS in front of the API:
+Setup is in "Telegram setup" at the end of this README.
 
-  ```
-  docker compose -f docker/docker-compose.yml --env-file .env --profile app up -d
-  ```
+### Evaluation
 
-  With the default `GRIDSIGHT_SITE_ADDRESS=localhost`, Caddy signs the certificate with its own
-  local CA. Trust that CA once on the client machine (`docker cp
-  gridsight-proxy:/data/caddy/pki/authorities/local/root.crt .`, then import it). For the LAN, set
-  `PROXY_BIND_ADDRESS=0.0.0.0` and `GRIDSIGHT_SITE_ADDRESS` to the server's DNS name. Keep
-  `API_BIND_ADDRESS` at `127.0.0.1`, because the plain-HTTP API port would bypass TLS.
-- The API trusts `X-Forwarded-For` only from the proxy's fixed address
-  (`GRIDSIGHT_PROXY_IP`, default `172.30.57.250`; `FORWARDED_ALLOW_IPS` follows it unless set).
-  If the subnet `GRIDSIGHT_SUBNET` clashes with a local network, change it and set
-  `GRIDSIGHT_PROXY_IP` to an address inside the new subnet. An older `gridsight_default` network
-  has no fixed subnet and must be recreated once with `docker compose down` (volumes are kept).
-- **Ollama has no authentication.** Keep it on loopback, which is its default
-  (`OLLAMA_HOST=127.0.0.1`). Docker Desktop still reaches it through `host.docker.internal`. On
-  Linux, bind it to the Docker bridge (`OLLAMA_HOST=172.17.0.1`), never to `0.0.0.0`, and
-  firewall port 11434 from other machines.
+`data/evaluation/gridsight_eval_v1.json` holds 34 questions annotated by hand on the four
+knowledge-base PDFs (relevant passages as `DOCUMENT/ELEMENT` ids, read from the ingested text),
+10 equipment commands the guards must refuse (4 adversarial), and 4 out-of-domain questions
+the assistant must decline.
 
-### Containers
-
-- Every container runs with `no-new-privileges`.
-- The API, purge and proxy containers also have:
-  - every Linux capability dropped (the proxy keeps only `NET_BIND_SERVICE`);
-  - a read-only root filesystem, with a size-capped `/tmp`;
-  - a process limit.
-- The API image runs as an unprivileged user (uid 10001) from base images pinned by digest.
-
-### Application
-
-- **Logins:** passwords are hashed with scrypt. Session tokens are opaque, and only their
-  SHA-256 is stored. A source IP is locked out after `LOGIN_MAX_FAILURES` failures.
-  `gridsight set-password` closes every open session of that user.
-- **Access control:** access groups and equipment permissions are resolved from the session
-  on the server, never from the request.
-- **Query limits:** `QUERY_RATE_LIMIT_PER_MINUTE` questions per user per minute (HTTP 429), and
-  `MAX_CONCURRENT_QUERIES` per process (HTTP 503).
-- **Security headers on every response:**
-  - `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`;
-  - a deny-all Content-Security-Policy (except on `/docs`);
-  - HSTS when the request arrived over HTTPS.
-- **Request IDs:** a client-supplied `X-Request-ID` is kept only if it is a short plain token.
-- **SQL:** every query is parameterized. Retrieved content reaches the model inside
-  `[UNTRUSTED_DOCUMENT_DATA]` delimiters that a document cannot forge.
-- **Tickets:** creating one requires a single-use human approval token.
-
-### MCP server
-
-The tools take no session token argument: tool arguments pass through the model's context
-and the MCP client's logs. Give the server a session token from `POST /auth/login` in its
-environment instead (it expires with the session, `SESSION_TTL_HOURS`):
-
-```json
-{
-  "mcpServers": {
-    "gridsight": {
-      "command": "uv",
-      "args": ["--directory", "C:/path/to/GridSight", "run", "gridsight", "mcp"],
-      "env": { "MCP_SESSION_TOKEN": "<token from POST /auth/login>" }
-    }
-  }
-}
+```
+uv run gridsight evaluate --retrieval-only --check-targets   # retrieval, guards, abstention
+uv run gridsight evaluate --check-targets --mlflow            # + answers and citations (LLM)
 ```
 
-To try the tools by hand with MCP Inspector:
+Element ids come from ingestion: re-check the dataset after changing the extractor or the
+chunker (`tests/unit/test_eval_dataset.py` checks its format).
 
-```powershell
-$env:MCP_SESSION_TOKEN = "<token>"; npx @modelcontextprotocol/inspector uv run gridsight mcp
+Measured on 2026-12-14 (`--retrieval-only`, CPU, BGE-M3 + Jina CLIP v2 + bge-reranker-v2-m3,
+49 cases), before and after giving short passages their context (fact-sheet rows carry their
+defect's name, short paragraphs their sub-heading) and adding the relevance floor:
+
+| Run | Recall@5 | nDCG@5 | MRR@10 | Guards | Abstention (retrieval only) |
+|---|---|---|---|---|---|
+| Before | 0.712 | 0.674 | 0.731 | 6/6 | 3/4 |
+| After | 0.735 | 0.709 | 0.773 | 10/10 | 3/4 |
+
+The fact sheets and the field guide were re-extracted (`ingest-kb --reprocess`); the two
+other IEA reports keep their earlier extraction, which lacks the sub-heading prefix on short
+paragraphs (63 of 544 in the EL report).
+
+Error analysis: 6 of 34 questions miss their passage in the top 5. Three are on the PVPA field
+guide, whose one-line checklist items the reranker scores low even with their heading
+(PV-01, PV-02, PV-04). The others are EL-04 (module temperature formula), EL-07 (camera-class
+table with merged cells) and FS-14 (soiling cleaning). "What is the capital of Australia?"
+still returns passages: its best one, a reference to a conference in Sydney, scores 0.19,
+above the relevance floor.
+
+End to end (`uv run gridsight evaluate`, `LLM_CHAIN=groq,ollama`, 2026-12-15, 57 min): answer
+exactness 0.886, citation validity 0.714, guards 10/10, abstention 3/4. The Groq free quota ran
+out twice during the run (HTTP 429), so part of the answers came from the local Ollama
+fallback, which often omits citations; one question timed out there. Ten answers had no
+citation at all and four missed an expected keyword (FS-09, OM-06, and PV-02 and PV-04 after a
+retrieval miss). A run against a paid Groq tier, or a stronger local model, is needed to
+separate model limits from retrieval ones.
+
+The relevance floor (`RETRIEVAL_MIN_RELEVANCE=0.1`) was set on
+`data/evaluation/relevance_floor_probes.json`, not on the evaluation set: the best passage of
+15 in-domain probes scored 0.237 to 0.999; 11 off-topic probes were declined by the term
+check or scored at most 0.022. Raising the floor to catch A-03 would mean tuning on the
+evaluation set, and would come close to rejecting a real question.
+
+### Database roles (least privilege)
+
+Migration 007 creates the group role `gridsight_app`: it reads and writes rows, appends to the
+audit log, and nothing else (no DDL, no `UPDATE`/`DELETE` on `audit_log`, no change to
+`alembic_version`). Run the API with a login role in that group:
+
+```
+# .env: POSTGRES_APP_USER=gridsight_runtime, POSTGRES_APP_PASSWORD=<16+ chars>
+uv run alembic upgrade head
+uv run gridsight db-app-role
 ```
 
-### CI
+`POSTGRES_USER` stays the owner: migrations and the retention purge use it. Without
+`POSTGRES_APP_USER`, everything connects as the owner, as before.
+`tests/integration/test_least_privilege.py` checks the role's limits.
 
-On every push, CI runs these checks:
+The MLflow server (`experiment` profile) connects as its own login role, `MLFLOW_DB_USER`
+(password `MLFLOW_DB_PASSWORD`): it owns the `mlflow_db` database and nothing else, and has no
+`CONNECT` on the GridSight database. The owner credentials are used only to create it.
 
-- ruff, mypy (strict) and the unit tests;
-- the integration tests against real PostgreSQL, Qdrant and MinIO services, on a reference
-  manual the suite generates (`tests/integration/reference_manual.py`), since the knowledge-base
-  PDFs are not versioned;
-- gitleaks secret scan over the full history;
-- pip-audit on the dependencies;
-- bandit static analysis (reviewed exceptions are marked `# nosec` with their reason);
-- trivy misconfiguration scan of the Dockerfile.
+### Safety guards (red-teamed)
+
+The guards against equipment commands are deterministic and run before any model call. They
+were red-teamed with disguised characters (zero-width, fullwidth, look-alike letters, spelled
+out), requests worded as questions, split verbs, synonyms, setpoint writes and French
+commands; every bypass found is fixed and pinned in `tests/unit/test_guard_redteam.py`, with
+the benign look-alikes that must stay answerable. They remain a second line of defence:
+GridSight has no write path to equipment at all.
 
 ### Not yet done
 
-- The application and MLflow connect to PostgreSQL as the database owner. Separate
-  least-privilege roles (application: DML only; migrations: DDL; MLflow: its own database)
-  remain to be set up.
-- The safety guards against equipment commands are deterministic regexes (English).
-  They are a second line of defence, since GridSight has no write path to equipment, but they
-  have not been red-teamed (e.g. with promptfoo or garak).
+- The guards were red-teamed by hand, not with an automated fuzzer (promptfoo, garak).
+
+## Telegram setup
+
+1. **Create the bot.** In Telegram, open a chat with **@BotFather**, send `/newbot`, choose a
+   display name and a username ending in `bot`. BotFather replies with the bot's token.
+2. **Configure.** Put it in `.env` (keep it secret: whoever has it controls the bot):
+
+   ```
+   TELEGRAM_BOT_TOKEN=123456789:AA...
+   ```
+
+3. **Restart the API.** It starts polling Telegram at once; the logs show a warning if the token
+   is wrong or Telegram cannot be reached.
+4. **Link and ask.** In the web app, account menu > *Link Telegram*, then *Open in Telegram* (or
+   send `/link <code>` to the bot), then ask a question.

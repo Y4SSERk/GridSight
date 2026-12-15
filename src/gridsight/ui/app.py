@@ -151,11 +151,36 @@ def _account_popover() -> None:
             ),
             unsafe_allow_html=True,
         )
+        _telegram_link()
         if st.button("Log out", key="btn_logout", icon=":material/logout:", type="tertiary"):
             with contextlib.suppress(ApiError):  # the session is dropped locally either way
                 c.api().logout()
             c.end_session()
             st.rerun()
+
+
+def _telegram_link() -> None:
+    """Link the user's Telegram account: a one-time code to send to the bot."""
+    if st.button("Link Telegram", key="btn_telegram", icon=":material/send:", type="tertiary"):
+        try:
+            st.session_state["telegram_code"] = c.api().telegram_link_code()
+        except ApiError as exc:
+            st.session_state["telegram_code"] = None
+            st.caption(
+                "Telegram is not enabled on this server."
+                if exc.status == 404
+                else f"Could not get a code: {exc.detail}"
+            )
+    code = st.session_state.get("telegram_code")
+    if code:
+        minutes = code["expires_in_seconds"] // 60
+        bot = f" @{c.esc(code['bot_username'])}" if code.get("bot_username") else ""
+        st.caption(
+            f"In Telegram, send **/link {c.esc(code['code'])}** to the GridSight bot{bot} "
+            f"within {minutes} minutes."
+        )
+        if code.get("link"):
+            st.link_button("Open in Telegram", code["link"], icon=":material/open_in_new:")
 
 
 def render_sidebar(assistant: st.Page, on_assistant: bool = True) -> None:

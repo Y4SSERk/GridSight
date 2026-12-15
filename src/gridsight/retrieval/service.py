@@ -197,7 +197,21 @@ class RetrievalService:
 
         if not images and not exact and not self._has_grounding(query, reranked):
             return []  # abstain: evidence shares no code and too few query terms
+        if not images and not exact and self._below_relevance_floor(reranked):
+            return []  # abstain: even the best passage is judged irrelevant by the reranker
         return reranked
+
+    def _below_relevance_floor(self, elements: list[RetrievedElement]) -> bool:
+        """True when a calibrated reranker scores every passage under RETRIEVAL_MIN_RELEVANCE.
+
+        Term overlap alone lets "What is the capital of Australia?" through on a bibliography
+        line naming an Australian university; the cross-encoder scores such passages far lower
+        than any passage that answers a maintenance question.
+        """
+        floor = self.settings.retrieval_min_relevance
+        if floor <= 0 or getattr(self.reranker, "calibrated", False) is not True or not elements:
+            return False
+        return max(e.score for e in elements) < floor
 
     @staticmethod
     def _has_grounding(query: str, elements: list[RetrievedElement]) -> bool:

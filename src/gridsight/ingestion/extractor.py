@@ -27,6 +27,9 @@ pymupdf.no_recommend_layout()  # silence the optional-package hint printed on ev
 
 MIN_OCR_BLOCK_CHARS = 20  # same floor as DocumentChunker.min_chars_per_chunk
 BOLD_FLAG = 16  # PyMuPDF span flag
+_HAS_WORD = re.compile(r"[^\W\d_]{3}")  # a heading has a word, not just "1." or "2.3"
+# Paragraphs shorter than this get the sub-heading above them as a prefix.
+SHORT_PARA_CHARS = 200
 SUBHEADING_MAX_RATIO = 1.4  # sub-headings ~1.2x body text; section titles ~1.7x
 TABLE_TITLE_MAX_CHARS = 120
 # A published figure caption at the start of a line: "Figure 2-1: Example…", "Figure 3. Safety…",
@@ -46,6 +49,39 @@ def find_tessdata() -> str | None:
         return str(pymupdf.get_tessdata())
     except RuntimeError:
         return None
+
+
+FORM_SHEET_MIN_COLUMNS = 6
+_SUBJECT_LABEL_MAX = 20
+_SUBJECT_VALUE_MAX = 80
+_SUBJECT_SEARCH_ROWS = 6
+
+
+def form_sheet_subject(rows: list[list[Any]]) -> str:
+    """Subject of a form-like table (e.g. an IEA failure fact sheet), used as its title.
+
+    Such sheets lay out label/value pairs on a wide grid with no title above them: the rows
+    "Appearance", "Origin", "Mitigation" never name the defect, which only the "Defect | Soiling"
+    row near the top does. Without it, a row read alone ("Cleaning by qualified persons is
+    recommended when...") cannot be found by a question about soiling. Returns the value of
+    the last short label/value row before the first row of running text (a sheet-code row
+    such as "Module | PVFS 1-3" may come first; "Detection | EL" comes after the text starts),
+    for tables at least FORM_SHEET_MIN_COLUMNS wide; else "" (narrow data tables are left alone).
+    """
+    if not rows or max(len(r) for r in rows) < FORM_SHEET_MIN_COLUMNS:
+        return ""
+    subject = ""
+    for row in rows[:_SUBJECT_SEARCH_ROWS]:
+        cells = [" ".join(str(c).split()) for c in row if c is not None and str(c).strip()]
+        if any(len(c) > _SUBJECT_VALUE_MAX for c in cells):
+            return subject  # the running text starts: the subject row is above
+        if (
+            len(cells) == 2
+            and len(cells[0]) <= _SUBJECT_LABEL_MAX
+            and len(cells[1]) <= _SUBJECT_VALUE_MAX
+        ):
+            subject = cells[1]
+    return ""
 
 
 def ensure_unique_element_ids(chunks: list[ExtractedChunk]) -> list[ExtractedChunk]:
@@ -119,7 +155,7 @@ class PDFExtractor:
         # 1. Extract tables first and record their bounding boxes
         table_rects: list[pymupdf.Rect] = []
         tables = page.find_tables()
-        headings = self._headings(page) if tables.tables else []
+        headings = self._headings(page)
         for tab_idx, table in enumerate(tables.tables, start=1):
             rect = pymupdf.Rect(table.bbox)
             table_rects.append(rect)
@@ -134,10 +170,18 @@ class PDFExtractor:
         page_chunks.extend(fig_chunks)
 
         # 3. Extract text paragraphs outside table areas
-        para_chunks = self._extract_paragraphs(page, page_number, table_rects)
+        para_chunks = self._extract_paragraphs(page, page_number, table_rects, headings)
         page_chunks.extend(para_chunks)
 
         return page_chunks
+
+    @staticmethod
+    def _heading_above(headings: list[tuple[float, str]], top: float, text: str) -> str:
+        """The sub-heading in scope at `top` ("" under a section title or none), unless the
+        block is that heading itself."""
+        above = [h for y1, h in headings if y1 <= top + 1]
+        heading = above[-1] if above else ""
+        return "" if " ".join(text.split()).startswith(heading) else heading
 
     @staticmethod
     def _headings(page: pymupdf.Page) -> list[tuple[float, str]]:
@@ -150,6 +194,7 @@ class PDFExtractor:
         """
         lines: list[tuple[float, str, float, bool]] = []
         for block in page.get_text("dict").get("blocks", []):
+            block_lines: list[tuple[float, str, float, bool]] = []
             for line in block.get("lines", []):
                 spans = [s for s in line.get("spans", []) if s.get("text", "").strip()]
                 if not spans:
@@ -157,7 +202,14 @@ class PDFExtractor:
                 text = " ".join("".join(s["text"] for s in spans).split())
                 bold = all(int(s.get("flags", 0)) & BOLD_FLAG for s in spans)
                 size = max(float(s.get("size", 0.0)) for s in spans)
-                lines.append((float(line["bbox"][3]), text, size, bold))
+                block_lines.append((float(line["bbox"][3]), text, size, bold))
+            # A heading stands alone: a bold first cell of a table row ("Crack | Cell area cut
+            # off | Count cells") shares its block with regular text and is not one.
+            whole_block_bold = all(bold for _, _, _, bold in block_lines)
+            lines += [
+                (y1, text, size, bold and whole_block_bold and _HAS_WORD.search(text) is not None)
+                for y1, text, size, bold in block_lines
+            ]
         body = sorted(size for _, _, size, bold in lines if not bold)
         body_size = body[len(body) // 2] if body else 0.0
         found: list[tuple[float, str]] = []
@@ -184,6 +236,7 @@ class PDFExtractor:
         headers = [
             str(h).strip() if h is not None else f"Col_{i}" for i, h in enumerate(extracted_data[0])
         ]
+        title = title or form_sheet_subject(extracted_data)
 
         for row_idx, row in enumerate(extracted_data[1:], start=1):
             row_dict: dict[str, Any] = {}
@@ -304,9 +357,18 @@ class PDFExtractor:
         return fig_chunks
 
     def _extract_paragraphs(
-        self, page: pymupdf.Page, page_number: int, table_rects: list[pymupdf.Rect]
+        self,
+        page: pymupdf.Page,
+        page_number: int,
+        table_rects: list[pymupdf.Rect],
+        headings: list[tuple[float, str]] | None = None,
     ) -> list[ExtractedChunk]:
-        """Extract text paragraphs, excluding regions covered by tables and headers/footers."""
+        """Extract text paragraphs, excluding regions covered by tables and headers/footers.
+
+        A short paragraph (a checklist item, a line of an untagged table) is prefixed with the
+        sub-heading above it, as table rows are: "☐ DC supply, about 1.2 x Voc" alone does not
+        say it is equipment to bring "Before you start".
+        """
         para_chunks: list[ExtractedChunk] = []
         blocks = page.get_text("blocks")
         para_idx = 1
@@ -335,6 +397,9 @@ class PDFExtractor:
                 continue
 
             element_id = f"P{page_number:02d}-PARA-{para_idx:02d}"
+            heading = self._heading_above(headings or [], rect.y0, text)
+            if heading and len(text) < SHORT_PARA_CHARS:
+                text = f"{heading} — {text}"
             content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
             para_chunks.append(
@@ -343,7 +408,10 @@ class PDFExtractor:
                     element_type=ElementType.TEXT_PARA,
                     page_number=page_number,
                     content_text=text,
-                    structured_data={"block_rect": [rect.x0, rect.y0, rect.x1, rect.y1]},
+                    structured_data={
+                        "block_rect": [rect.x0, rect.y0, rect.x1, rect.y1],
+                        "section_heading": heading,
+                    },
                     content_hash_sha256=content_hash,
                 )
             )

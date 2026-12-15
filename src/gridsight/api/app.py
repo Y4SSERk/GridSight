@@ -23,7 +23,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from gridsight import __version__
-from gridsight.api import queries
+from gridsight.api import queries, telegram
 from gridsight.api.deps import BearerDep, SvcDep, UserDep, require
 from gridsight.api.limits import QueryRateLimiter, RunningQueries
 from gridsight.api.schemas import (
@@ -37,6 +37,7 @@ from gridsight.application import (
     build_services,
     warm_up_models,
 )
+from gridsight.channels.telegram import TelegramBot, TelegramClient, TelegramStore
 from gridsight.config import get_settings
 from gridsight.observability import METRICS, configure_logging
 from gridsight.security.auth import AuthError, LoginLockedError, Principal
@@ -78,15 +79,34 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     cfg = app.state.services.settings
     app.state.query_limiter = QueryRateLimiter(cfg.query_rate_limit_per_minute)
     app.state.running_queries = RunningQueries(cfg.query_timeout_seconds + _RUN_GRACE_SECONDS)
+    app.state.telegram_bot = None
+    stop_telegram = threading.Event()
+    if cfg.telegram_enabled:
+        app.state.telegram_bot = TelegramBot(
+            app.state.services,
+            TelegramClient(cfg),
+            TelegramStore(app.state.services.postgres.engine, cfg.approval_secret_key),
+            app.state.query_limiter,  # one quota per user, whichever channel asks
+        )
+        threading.Thread(
+            target=app.state.telegram_bot.poll,
+            args=(stop_telegram,),
+            name="telegram-poll",
+            daemon=True,
+        ).start()
     # Load the models in the background: the API (and /health) answers right away.
     threading.Thread(
         target=warm_up_models, args=(app.state.services,), name="model-warm-up", daemon=True
     ).start()
-    yield
+    try:
+        yield
+    finally:
+        stop_telegram.set()
 
 
 app = FastAPI(title="GridSight API", version=__version__, lifespan=lifespan)
 app.include_router(queries.router)
+app.include_router(telegram.router)
 
 
 @app.middleware("http")

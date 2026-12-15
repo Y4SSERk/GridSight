@@ -110,6 +110,11 @@ class ApiClient:
             self._request("POST", "/auth/logout")
             self.token = None
 
+    def telegram_link_code(self) -> dict[str, Any]:
+        """A one-time code linking the caller's Telegram account (404 if Telegram is off)."""
+        body: dict[str, Any] = self._request("POST", "/telegram/link-code").json()
+        return body
+
     def me(self) -> Principal:
         body = self._request("GET", "/me").json()
         return Principal(

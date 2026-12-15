@@ -186,3 +186,63 @@ def test_search_hybrid_preserves_image_only_and_combined_queries_without_lexical
     ids = {el.element_id for el in combined}
     assert "FIG-04" in ids
     assert "P03-PARA-01" in ids
+
+
+class _CalibratedReranker:
+    """Cross-encoder double returning fixed relevance probabilities."""
+
+    calibrated = True
+
+    def __init__(self, score: float) -> None:
+        self.score = score
+
+    def rerank(
+        self, query: str, candidates: list[RetrievedElement], top_k: int = 3
+    ) -> list[RetrievedElement]:
+        return [c.model_copy(update={"score": self.score}) for c in candidates[:top_k]]
+
+
+def _floor_service(score: float, floor: float, *, calibrated: bool = True) -> RetrievalService:
+    from gridsight.config import Settings
+
+    pg = MagicMock()
+    rev_id = UUID("410a4548-111a-40b0-abaa-377d3eceb0e2")
+    pg.get_active_revisions.return_value = {
+        rev_id: {"document_id": "PV-DOC-001", "revision": "1.1", "embedding_model": "test|models"}
+    }
+    # A bibliography line sharing the query's words passes the term-overlap check.
+    hit = _make_el("P99-PARA-01", "Conference on solar research, Sydney, Australia, capital costs")
+    pg.search_lexical.return_value = [hit]
+    pg.search_exact_identifiers.return_value = []
+    pg.revalidate_elements.side_effect = lambda candidates, *_a, **_k: candidates
+    qdrant = MagicMock()
+    qdrant.search_text.return_value = [hit]
+    embedder = MagicMock()
+    embedder.model_id = "test|models"
+    embedder.embed_text.return_value = [[0.1] * 1024]
+    reranker = _CalibratedReranker(score)
+    if not calibrated:
+        reranker.calibrated = False  # type: ignore[misc]
+    return RetrievalService(
+        settings=Settings(retrieval_min_relevance=floor),
+        postgres=pg,
+        qdrant=qdrant,
+        embedder=embedder,
+        reranker=reranker,
+        citation_verifier=MagicMock(),
+    )
+
+
+def test_search_hybrid_abstains_below_the_relevance_floor() -> None:
+    """Term overlap is not enough: a calibrated reranker judging every passage irrelevant wins."""
+    query = "What is the capital of Australia?"
+    assert _floor_service(0.05, 0.3).search_hybrid(query=query, access_groups=["t"]) == []
+    kept = _floor_service(0.6, 0.3).search_hybrid(query=query, access_groups=["t"])
+    assert [e.element_id for e in kept] == ["P99-PARA-01"]
+
+
+def test_relevance_floor_is_off_at_zero_and_for_uncalibrated_rerankers() -> None:
+    query = "What is the capital of Australia?"
+    assert _floor_service(0.05, 0.0).search_hybrid(query=query, access_groups=["t"])
+    uncalibrated = _floor_service(0.05, 0.3, calibrated=False)
+    assert uncalibrated.search_hybrid(query=query, access_groups=["t"])

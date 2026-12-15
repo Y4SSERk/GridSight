@@ -21,7 +21,7 @@
     {
       "document_id": "IEA-PVPS-FAILURE-FS-2025",
       "filename": "iea_pv_failure_fact_sheets_2025.pdf",
-      "revision": "1.0",
+      "revision": "1.0+202612141937",
       "title": "PV Failure Fact Sheets (PVFS) - Review 2025 (IEA-PVPS T13-30:2025)",
       "publisher": "IEA PVPS Task 13",
       "publication_year": 2025,
@@ -29,13 +29,13 @@
       "topic": "pv failures and degradation",
       "language": "en",
       "source_url": null,
-      "sha256": "b9a12d508de08d15fabd0d8229713ff1ced5cef32e4db54287ff1ad6b36b2bac",
-      "status": "unchanged"
+      "status": "active",
+      "sha256": "b9a12d508de08d15fabd0d8229713ff1ced5cef32e4db54287ff1ad6b36b2bac"
     },
     {
       "document_id": "PVPA-EL-FIELD-GUIDE-2026",
       "filename": "pvpa_el_field_guide_2026.pdf",
-      "revision": "1.0",
+      "revision": "1.0+202612141451",
       "title": "Electroluminescence Imaging in the Field - Field Guide (compact edition)",
       "publisher": "PV Performance Analytics",
       "publication_year": 2026,
@@ -44,7 +44,7 @@
       "language": "en",
       "source_url": null,
       "sha256": "88e17545fb0b641cf9a7dca3890109896109269b6e8484a54aa5c93c84f48fcb",
-      "status": "unchanged"
+      "status": "active"
     },
     {
       "document_id": "IEA-PVPS-OM-2022",

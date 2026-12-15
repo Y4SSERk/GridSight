@@ -137,6 +137,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-gridsight}
       MLFLOW_DB: mlflow_db
+      # Own login role, owner of mlflow_db only (POSTGRES_USER is used for setup alone).
+      MLFLOW_DB_USER: ${MLFLOW_DB_USER:-mlflow}
+      MLFLOW_DB_PASSWORD: ${MLFLOW_DB_PASSWORD:?set MLFLOW_DB_PASSWORD in .env}
       MINIO_ENDPOINT: "http://minio:9000"
       AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:-gridsight}
       AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY in .env}
@@ -199,7 +202,9 @@ services:
       HF_HOME: /home/gridsight/.cache/huggingface
     volumes:
       # Model weights (~8 GB) are downloaded once and kept across container rebuilds.
-      - hfcache:/home/gridsight/.cache/huggingface
+      # Model weights: the hfcache volume by default; HF_CACHE_DIR in .env shares a host folder
+      # instead (one copy, outside Docker's disk image).
+      - ${HF_CACHE_DIR:-hfcache}:/home/gridsight/.cache/huggingface
       # Fine-tuned reranker promoted by `gridsight finetune-reranker` (optional).
       - ../models:/app/models:ro
       # Knowledge-base PDFs placed manually on the host (read by `gridsight ingest`).
@@ -212,7 +217,8 @@ services:
       resources:
         limits:
           # BGE-M3 + Jina CLIP v2 + BGE reranker on CPU (Ollama runs outside the container).
-          memory: 10G
+          # Below the WSL VM's 8 GB so that an overrun restarts the API, not Docker itself.
+          memory: ${API_MEMORY_LIMIT:-6G}
           pids: 512
 
   # ---------------------------------------------------------------------------

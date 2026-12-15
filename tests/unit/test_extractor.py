@@ -182,3 +182,22 @@ def test_table_rows_carry_their_heading() -> None:
     # A table without a sub-heading above it keeps its plain rows.
     assert rows["P28-TAB01-R01"].structured_data["table_title"] == ""
     assert rows["P28-TAB01-R01"].content_text.startswith("Accuracy: Focus")
+
+
+def test_form_sheet_subject_is_the_row_above_the_running_text() -> None:
+    """Fact sheets name their subject once ("Defect | Soiling"): it titles every row."""
+    from gridsight.ingestion.extractor import form_sheet_subject
+
+    pad = [None] * 8
+    sheet = [
+        [None] * 10,
+        ["Component", None, "Module", *pad[:6], "PVFS 1-20 vs.01"],
+        ["Defect", None, "Soiling", *pad[:7]],
+        ["Appearance", None, "Soiling is visible as a deposition of dust " * 3, *pad[:7]],
+        ["Detection", None, "VI, IRT", *pad[:7]],
+    ]
+    assert form_sheet_subject(sheet) == "Soiling"
+    # A narrow data table keeps no invented title.
+    assert form_sheet_subject([["Code", "Meaning"], ["AL-01", "Overtemperature"]]) == ""
+    # No running text in the first rows: not a form sheet.
+    assert form_sheet_subject([["A", "B", *pad[:6]], ["C", "D", *pad[:6]]]) == ""

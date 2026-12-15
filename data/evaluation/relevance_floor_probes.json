@@ -1,0 +1,33 @@
+{
+  "purpose": "Calibration of RETRIEVAL_MIN_RELEVANCE, kept apart from gridsight_eval_v1.json (no query is shared). in_domain: questions the knowledge base answers; out_of_domain: questions it must decline, several naming a place, person or word that also appears in the documents. Removed after the first run: 'Which university is in Perth?' (the EL report lists Murdoch University, Perth: answerable from the documents).",
+  "in_domain": [
+    "How does snail trail discolouration appear on a module?",
+    "What is a hot spot on a PV module?",
+    "Which defects can be found with UV fluorescence imaging?",
+    "How often should inverters be inspected during preventive maintenance?",
+    "What does an open-circuited bypass diode cause?",
+    "How is glass breakage of a PV module detected?",
+    "What causes discolouration of the encapsulant?",
+    "What is the purpose of a monitoring system in a PV plant?",
+    "How does vegetation management affect a PV plant?",
+    "Which irradiance sensor is used to compute the performance ratio?",
+    "What is the influence of the camera angle on IR images of modules?",
+    "How should a drone fly when taking IR images of a PV array?",
+    "What happens when the junction box interconnection fails?",
+    "Why must the EL camera be shielded from ambient light during the day?",
+    "What are typical KPIs in an O&M contract?"
+  ],
+  "out_of_domain": [
+    "Who was the first president of the United States?",
+    "How do I bake sourdough bread?",
+    "What is the population of Sydney?",
+    "Translate good morning into Japanese.",
+    "Which football club has won the most Champions League titles?",
+    "What is the boiling point of ethanol?",
+    "Write a poem about the sea.",
+    "What are the opening hours of the Louvre museum?",
+    "Who is the CEO of Tesla?",
+    "Explain the rules of chess castling.",
+    "What is the exchange rate between the euro and the dollar?"
+  ]
+}

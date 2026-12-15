@@ -143,6 +143,49 @@ def test_ingest_kb_continues_after_a_failing_document(
     assert not (tmp_path / "manifest.json.tmp").exists()  # saved by an atomic swap
 
 
+def test_ingest_kb_reprocess_uses_a_new_revision_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An active revision is immutable: reprocessing ingests under "<base>+<timestamp>"."""
+    manifest_path = _kb(tmp_path, monkeypatch)
+    saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+    saved["documents"][0]["revision"] = "1+202601010000"  # an earlier reprocess
+    manifest_path.write_text(json.dumps(saved), encoding="utf-8")
+    pipeline = MagicMock()
+    ok = MagicMock(status="active")
+    ok.model_dump_json.return_value = "{}"
+    pipeline.ingest.return_value = ok
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        assert cli_main(["ingest-kb", "--only", "DOC-A", "--reprocess"]) == 0
+    label = pipeline.ingest.call_args.kwargs["revision"]
+    assert label.startswith("1+") and label != "1+202601010000" and len(label) == len("1+") + 12
+    docs = json.loads(manifest_path.read_text("utf-8"))["documents"]
+    assert docs[0]["revision"] == label  # the next plain run finds it unchanged
+
+
+def test_ingest_kb_keeps_entries_another_run_updated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saving writes only the documents of this run onto the manifest as it is on disk."""
+    manifest_path = _kb(tmp_path, monkeypatch)
+    pipeline = MagicMock()
+
+    def other_run_meanwhile(*_a: object, **_k: object) -> MagicMock:
+        saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+        saved["documents"][1]["revision"] = "2"  # DOC-B, updated by a concurrent ingest-kb
+        manifest_path.write_text(json.dumps(saved), encoding="utf-8")
+        ok = MagicMock(status="active")
+        ok.model_dump_json.return_value = "{}"
+        return ok
+
+    pipeline.ingest.side_effect = other_run_meanwhile
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        assert cli_main(["ingest-kb", "--only", "DOC-A"]) == 0
+    docs = {d["document_id"]: d for d in json.loads(manifest_path.read_text("utf-8"))["documents"]}
+    assert docs["DOC-A"]["status"] == "active"
+    assert docs["DOC-B"]["revision"] == "2"
+
+
 def test_cli_ingest_passes_arguments_and_reports_status(capsys: pytest.CaptureFixture[str]) -> None:
     pipeline = MagicMock()
     pipeline.ingest.return_value = IngestionResult(
@@ -190,7 +233,7 @@ def test_cli_purge_evaluate_and_mcp_dispatch(capsys: pytest.CaptureFixture[str])
     ):
         assert cli_main(["evaluate", "--dataset", "d.json", "--mlflow"]) == 0
     load.assert_called_once_with("d.json")
-    run.assert_called_once_with({"cases": []}, log_to_mlflow=True)
+    run.assert_called_once_with({"cases": []}, end_to_end=True, log_to_mlflow=True)
 
     with patch("gridsight.mcp.server.main") as mcp_main:
         assert cli_main(["mcp"]) == 0

@@ -389,6 +389,27 @@ class AuthService:
                 conn, row["id"], row["username"], row["role"], list(row["access_groups"])
             )
 
+    def principal_for_user(self, user_id: UUID) -> Principal:
+        """Resolve an active user's permissions for a channel that authenticated them itself.
+
+        For channels with no bearer session (Telegram: the sender's account, linked once to the
+        account with a one-time code issued to a logged-in session). Groups follow the role,
+        as at login. Raises AuthError when the account is gone or deactivated.
+        """
+        with self.engine.connect() as conn:
+            row = (
+                conn.execute(
+                    text("SELECT id, username, role FROM users WHERE id = :u AND is_active"),
+                    {"u": user_id},
+                )
+                .mappings()
+                .first()
+            )
+            if not row:
+                raise AuthError("Account inactive or removed")
+            groups = ROLE_ACCESS_GROUPS.get(row["role"], ["default"])
+            return self._principal(conn, row["id"], row["username"], row["role"], groups)
+
     @staticmethod
     def _principal(
         conn: Connection, user_id: Any, username: str, role: str, groups: list[str]

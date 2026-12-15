@@ -6,6 +6,7 @@ application refuses to start without them, or with placeholder / weak values.
 
 from __future__ import annotations
 
+import re
 from functools import cached_property
 
 from pydantic import Field, field_validator, model_validator
@@ -31,6 +32,12 @@ class Settings(BaseSettings):
     postgres_user: str = "gridsight"
     postgres_password: str = Field(repr=False)
     postgres_db: str = "gridsight"
+    # Least privilege (optional): when set, the API, UI jobs and MCP server connect as this
+    # login role, a member of `gridsight_app` (data read/write only: no DDL, and the audit log
+    # is append-only). POSTGRES_USER stays the schema owner, used by migrations and the purge.
+    # Create the role once with `uv run gridsight db-app-role`.
+    postgres_app_user: str = ""
+    postgres_app_password: str = Field(default="", repr=False)
 
     # --- Qdrant ---
     qdrant_host: str = "127.0.0.1"
@@ -103,6 +110,12 @@ class Settings(BaseSettings):
     # Knowledge base: source PDFs in <dir>/source_pdfs, catalogue in <dir>/manifest.json.
     knowledge_base_dir: str = "data/knowledge_base"
 
+    # Abstain when the cross-encoder gives every retrieved passage a relevance probability
+    # below this (0 disables). Calibrated on data/evaluation/relevance_floor_probes.json (kept
+    # apart from the evaluation set): in-domain best passages scored 0.237 to 0.999, off-topic
+    # ones that passed the term check at most 0.022; 0.1 sits in that gap.
+    retrieval_min_relevance: float = Field(default=0.1, ge=0.0, lt=1.0)
+
     # --- OCR of scanned pages (Tesseract + these language packs; see README) ---
     ocr_languages: str = "eng"
 
@@ -120,6 +133,13 @@ class Settings(BaseSettings):
     # in the server's environment so it never travels through tool arguments, i.e. through the
     # model's context and the MCP client's logs.
     mcp_session_token: str = Field(default="", repr=False)
+    # --- Telegram ---
+    # Token from @BotFather; when set, the API polls Telegram for messages and answers the
+    # technicians who linked their Telegram account to GridSight (see README, "Telegram").
+    telegram_bot_token: str = Field(default="", repr=False)
+    # Telegram questions answered at once per process; more get a "busy, retry" reply.
+    telegram_max_concurrent: int = Field(default=2, ge=1)
+
     login_max_failures: int = 5
     login_lockout_minutes: int = 15
 
@@ -194,6 +214,31 @@ class Settings(BaseSettings):
             raise ValueError("LANGSMITH_TRACING=true requires LANGSMITH_API_KEY")
         return self
 
+    @property
+    def telegram_enabled(self) -> bool:
+        return bool(self.telegram_bot_token)
+
+    @model_validator(mode="after")
+    def _telegram_token_shape(self) -> Settings:
+        if self.telegram_bot_token and not re.fullmatch(
+            r"[0-9]{5,16}:[A-Za-z0-9_-]{30,64}", self.telegram_bot_token
+        ):
+            raise ValueError("TELEGRAM_BOT_TOKEN must look like <digits>:<secret> (@BotFather)")
+        return self
+
+    @model_validator(mode="after")
+    def _app_role_complete(self) -> Settings:
+        if bool(self.postgres_app_user) != bool(self.postgres_app_password):
+            raise ValueError("POSTGRES_APP_USER and POSTGRES_APP_PASSWORD go together")
+        if self.postgres_app_password and (
+            len(self.postgres_app_password) < 16
+            or self.postgres_app_password.startswith("changeme")
+        ):
+            raise ValueError("POSTGRES_APP_PASSWORD is too weak (min 16 chars)")
+        if self.postgres_app_user and self.postgres_app_user == self.postgres_user:
+            raise ValueError("POSTGRES_APP_USER must differ from the owner POSTGRES_USER")
+        return self
+
     @model_validator(mode="after")
     def _reject_weak_secrets(self) -> Settings:
         """Refuse to start with placeholder or weak secrets."""
@@ -221,7 +266,7 @@ class Settings(BaseSettings):
 
     @cached_property
     def postgres_dsn(self) -> str:
-        """Synchronous PostgreSQL DSN (psycopg2).
+        """Synchronous PostgreSQL DSN (psycopg2) of the schema owner (migrations, purge).
 
         Uses ``URL.create`` to safely percent-encode credentials that
         may contain reserved URI characters (``@``, ``/``, ``:``, etc.).
@@ -230,6 +275,20 @@ class Settings(BaseSettings):
             drivername="postgresql+psycopg2",
             username=self.postgres_user,
             password=self.postgres_password,
+            host=self.postgres_host,
+            port=self.postgres_port,
+            database=self.postgres_db,
+        ).render_as_string(hide_password=False)
+
+    @cached_property
+    def runtime_dsn(self) -> str:
+        """DSN of the application at runtime: the least-privilege role when configured."""
+        if not self.postgres_app_user:
+            return self.postgres_dsn
+        return URL.create(
+            drivername="postgresql+psycopg2",
+            username=self.postgres_app_user,
+            password=self.postgres_app_password,
             host=self.postgres_host,
             port=self.postgres_port,
             database=self.postgres_db,

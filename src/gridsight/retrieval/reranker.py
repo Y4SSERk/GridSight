@@ -75,6 +75,10 @@ class SentenceTransformerRerankerService:
     by RerankerFineTuner loads the same way.
     """
 
+    # Scores are relevance probabilities (sigmoid of a single logit), comparable across
+    # queries: RetrievalService may abstain when even the best passage scores too low.
+    calibrated = True
+
     def __init__(
         self,
         model_name_or_path: str = "BAAI/bge-reranker-v2-m3",

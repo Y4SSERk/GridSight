@@ -7,9 +7,10 @@
     uv run gridsight ingest iea_el_imaging_2018.pdf --document-id IEA-PVPS-EL-2018 --revision 1.0 \\
         --title "..." --publisher "IEA PVPS" --publication-year 2018 --document-type report \\
         --topic "electroluminescence imaging"   # bare names resolve in the knowledge base
-    uv run gridsight ingest-kb [--only <DOCUMENT_ID> ...]  # every PDF of the KB manifest
-    uv run gridsight evaluate [--dataset path.json] [--mlflow]
+    uv run gridsight ingest-kb [--only <DOCUMENT_ID> ...] [--reprocess]  # the KB manifest
+    uv run gridsight evaluate [--dataset path.json] [--retrieval-only] [--mlflow]
     uv run gridsight finetune-reranker --document-id <DOCUMENT_ID> [--epochs 2] [--mlflow]
+    uv run gridsight db-app-role                      # least-privilege role POSTGRES_APP_USER
     uv run gridsight purge                            # retention policy (schedule nightly)
     uv run gridsight mcp                              # MCP server over stdio
 """
@@ -22,6 +23,7 @@ import hashlib
 import json
 import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -46,6 +48,15 @@ def _cmd_set_password(args: argparse.Namespace) -> int:
         return 0
     print("Password not changed.", file=sys.stderr)
     return 1
+
+
+def _cmd_db_app_role(_args: argparse.Namespace) -> int:
+    from gridsight.config import get_settings
+    from gridsight.storage.roles import ensure_app_login_role
+
+    name = ensure_app_login_role(get_settings())
+    print(f"Role {name} ready (member of gridsight_app): the API now connects with it.")
+    return 0
 
 
 def _cmd_add_equipment(args: argparse.Namespace) -> int:
@@ -117,17 +128,24 @@ def _cmd_ingest_kb(args: argparse.Namespace) -> int:
         return 2
 
     def save_manifest() -> None:
+        # Only the entries of documents processed here are written, onto the manifest as it is
+        # on disk now: another ingest-kb run may have updated other entries meanwhile.
+        ours = {d["document_id"]: d for d in manifest["documents"] if d["document_id"] in done}
+        current = json.loads(manifest_path.read_text(encoding="utf-8"))
+        current["documents"] = [ours.get(d["document_id"], d) for d in current["documents"]]
         # Written to a temporary file then swapped in, so an interrupted save never leaves a
         # truncated manifest behind.
         tmp = manifest_path.with_name(manifest_path.name + ".tmp")
-        tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.write_text(json.dumps(current, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         tmp.replace(manifest_path)
 
     pipeline = DocumentIngestionPipeline()
     failures = 0
+    done: set[str] = set()
     for doc in manifest["documents"]:
         if wanted and doc["document_id"] not in wanted:
             continue
+        done.add(doc["document_id"])
         pdf = source_dir / doc["filename"]
         if not pdf.exists():
             print(f"[skipped] {doc['document_id']}: {pdf} not found", file=sys.stderr)
@@ -136,12 +154,17 @@ def _cmd_ingest_kb(args: argparse.Namespace) -> int:
             failures += 1
             save_manifest()
             continue
-        print(f"[ingest] {doc['document_id']} <- {pdf.name}", flush=True)
+        revision = doc["revision"]
+        if args.reprocess:
+            # An active revision is immutable: the same file, processed again, becomes a new
+            # revision whose label says so ("1.0+202612141530"), and replaces the active one.
+            revision = f"{revision.split('+')[0]}+{datetime.now(UTC):%Y%m%d%H%M}"
+        print(f"[ingest] {doc['document_id']} <- {pdf.name} (revision {revision})", flush=True)
         try:
             result = pipeline.ingest(
                 pdf,
                 document_id=doc["document_id"],
-                revision=doc["revision"],
+                revision=revision,
                 title=doc.get("title"),
                 access_groups=args.access_groups,
                 document_type=doc.get("document_type"),
@@ -162,6 +185,7 @@ def _cmd_ingest_kb(args: argparse.Namespace) -> int:
         print(result.model_dump_json(indent=2))
         doc["status"] = result.status
         if result.status in {"active", "unchanged"}:
+            doc["revision"] = revision
             doc["sha256"] = hashlib.sha256(pdf.read_bytes()).hexdigest()
         else:
             doc.pop("sha256", None)
@@ -186,13 +210,21 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
 
     if args.mlflow:
         _require_mlflow()
-    report = run_evaluation(load_dataset(args.dataset), log_to_mlflow=args.mlflow)
+    report = run_evaluation(
+        load_dataset(args.dataset),
+        end_to_end=not args.retrieval_only,
+        log_to_mlflow=args.mlflow,
+    )
     summary = report.summary()
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     if args.check_targets:
-        from gridsight.evaluation.harness import target_failures
+        from gridsight.evaluation.harness import QUALITY_TARGETS, target_failures
 
-        failures = target_failures(summary)
+        targets = dict(QUALITY_TARGETS)
+        if args.retrieval_only:  # no answers were generated: gate retrieval and safety only
+            targets.pop("answer_exactness")
+            targets.pop("citation_validity")
+        failures = target_failures(summary, targets)
         for failure in failures:
             print(f"QUALITY GATE FAILED: {failure}", file=sys.stderr)
         if failures:
@@ -249,6 +281,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("username")
     p.set_defaults(func=_cmd_set_password)
 
+    p = sub.add_parser(
+        "db-app-role",
+        help="Create the least-privilege login role POSTGRES_APP_USER (run as the owner)",
+    )
+    p.set_defaults(func=_cmd_db_app_role)
+
     p = sub.add_parser("add-equipment", help="Register (or update) a piece of PV equipment")
     p.add_argument("equipment_id")
     p.add_argument("--name", required=True)
@@ -288,12 +326,27 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("ingest-kb", help="Ingest every PDF listed in the knowledge-base manifest")
     p.add_argument("--only", nargs="+", default=None, help="Restrict to these document IDs")
+    p.add_argument(
+        "--reprocess",
+        action="store_true",
+        help="Re-extract unchanged files (after an extractor change) as a new revision "
+        "labelled <revision>+<UTC timestamp>, which replaces the active one",
+    )
     p.add_argument("--access-groups", nargs="+", default=None)
     p.set_defaults(func=_cmd_ingest_kb)
 
     p = sub.add_parser("evaluate", help="Run the retrieval/answer evaluation harness")
-    p.add_argument("--dataset", required=True, help="JSON evaluation dataset")
+    p.add_argument(
+        "--dataset",
+        default="data/evaluation/gridsight_eval_v1.json",
+        help="JSON evaluation dataset (default: the annotated knowledge-base set)",
+    )
     p.add_argument("--mlflow", action="store_true", help="Log metrics to MLflow")
+    p.add_argument(
+        "--retrieval-only",
+        action="store_true",
+        help="Score retrieval, guards and abstention without generating answers (no LLM)",
+    )
     p.add_argument(
         "--check-targets",
         action="store_true",
