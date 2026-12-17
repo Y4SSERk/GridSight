@@ -2,9 +2,9 @@ name: gridsight
 # Security:
 # - Infrastructure ports are published on 127.0.0.1 only (reachable from this machine, not from
 #   the LAN). Containers still reach each other by service name on the compose network.
-# - The `proxy` service (profile app) terminates TLS in front of the API. To serve the LAN, set
-#   PROXY_BIND_ADDRESS=0.0.0.0 and GRIDSIGHT_SITE_ADDRESS to the server's DNS name; keep the
-#   API itself on 127.0.0.1.
+# - The `proxy` service (profile app) terminates TLS in front of the web UI (/) and the API
+#   (/api). To serve the LAN, set PROXY_BIND_ADDRESS=0.0.0.0 and GRIDSIGHT_SITE_ADDRESS to the
+#   server's DNS name; keep the API itself on 127.0.0.1 (the UI publishes no port).
 # - Every container runs with no-new-privileges; the GridSight containers also drop every
 #   Linux capability and run on a read-only root filesystem.
 
@@ -213,13 +213,52 @@ services:
       # Plain HTTP, for this machine only (the web UI, CLI tools). Other machines go through
       # the TLS proxy; do not set API_BIND_ADDRESS=0.0.0.0, which would bypass it.
       - "${API_BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    # No swap beyond the limit: a container swapping inside the WSL VM starves the Docker
+    # engine itself (measured: the engine stopped answering); without swap an overrun only
+    # restarts the API.
+    memswap_limit: ${API_MEMORY_LIMIT:-6G}
     deploy:
       resources:
         limits:
-          # BGE-M3 + Jina CLIP v2 + BGE reranker on CPU (Ollama runs outside the container).
+          # BGE-M3 + Jina CLIP v2 + BGE reranker + Whisper on CPU (Ollama runs outside the
+          # container): ~5 GiB steady, 5.5 GiB peak while Jina CLIP loads (measured).
           # Below the WSL VM's 8 GB so that an overrun restarts the API, not Docker itself.
           memory: ${API_MEMORY_LIMIT:-6G}
           pids: 512
+
+  # ---------------------------------------------------------------------------
+  # Web UI (Streamlit, opt-in with the API): same image, talks to the API over the compose
+  # network. Served only through the TLS proxy, at https://<site>/ (no host port: 8501 stays
+  # free for `streamlit run` during development).
+  # ---------------------------------------------------------------------------
+  ui:
+    profiles: ["app"]
+    image: gridsight-api:latest
+    container_name: gridsight-ui
+    restart: unless-stopped
+    <<: *no-new-privileges
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+      - /home/gridsight/.streamlit:size=1m,uid=10001,gid=10001
+    depends_on:
+      api:
+        condition: service_started
+    environment:
+      GRIDSIGHT_API_URL: http://api:8000
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    command: ["streamlit", "run", "src/gridsight/ui/app.py", "--server.address", "0.0.0.0", "--server.port", "8501"]
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)" ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          pids: 128
 
   # ---------------------------------------------------------------------------
   # Retention purge (opt-in with the API): expired sessions, unused approvals, old audit
@@ -266,6 +305,8 @@ services:
     restart: unless-stopped
     depends_on:
       api:
+        condition: service_started
+      ui:
         condition: service_started
     <<: *no-new-privileges
     cap_drop: [ALL]

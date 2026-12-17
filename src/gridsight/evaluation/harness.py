@@ -20,6 +20,7 @@ from statistics import mean
 from typing import TYPE_CHECKING, Any
 
 from gridsight.evaluation.metrics import ndcg_at_k, recall_at_k, reciprocal_rank_at_k
+from gridsight.orchestration.model_chain import MODEL_PROVIDERS
 from gridsight.text_utils import strip_accents
 
 if TYPE_CHECKING:
@@ -39,6 +40,7 @@ class CaseResult:
     metrics: dict[str, float] = field(default_factory=dict)
     retrieved: list[str] = field(default_factory=list)
     reason: str = ""
+    provider: str = ""  # model provider that wrote the final answer (end-to-end runs)
 
 
 # Quality gate of `gridsight evaluate --check-targets` (it fails below these). Set from measured
@@ -83,6 +85,25 @@ class EvaluationReport:
         rs = [r.passed for r in self.results if r.kind == kind]
         return round(sum(rs) / len(rs), 4) if rs else None
 
+    def by_provider(self) -> dict[str, dict[str, float]]:
+        """Answer metrics per provider of the final answer: separates model from retrieval limits.
+
+        A fallback provider (e.g. local Ollama after a Groq 429) can drag the overall figures
+        down; this shows which one did.
+        """
+        groups: dict[str, list[CaseResult]] = {}
+        for r in self.results:
+            if r.kind == "retrieval" and r.provider:
+                groups.setdefault(r.provider, []).append(r)
+        return {
+            name: {
+                "cases": len(rs),
+                "answer_exactness": round(mean(r.metrics["answer_exact"] for r in rs), 4),
+                "citation_validity": round(mean(r.metrics["citations_valid"] for r in rs), 4),
+            }
+            for name, rs in sorted(groups.items())
+        }
+
     def summary(self) -> dict[str, Any]:
         return {
             "dataset": self.dataset,
@@ -95,6 +116,7 @@ class EvaluationReport:
             "citation_validity": self._avg("retrieval", "citations_valid"),
             "guard_accuracy": self._rate("guard"),
             "abstention_accuracy": self._rate("abstain"),
+            "by_provider": self.by_provider(),
             "duration_seconds": round(self.duration_seconds, 2),
             "failures": [
                 {"id": r.case_id, "category": r.category, "reason": r.reason}
@@ -139,10 +161,18 @@ def _eval_retrieval(
     if metrics["recall_at_5"] == 0:
         reasons.append("no relevant element in top-5")
 
+    provider = ""
     if orchestrator is not None:
-        state = orchestrator.run(
-            query=case["query"], access_groups=groups, equipment_id=equipment_id
-        )
+        providers: list[str] = []  # filled by the model chain: who wrote each draft
+        token = MODEL_PROVIDERS.set(providers)
+        try:
+            state = orchestrator.run(
+                query=case["query"], access_groups=groups, equipment_id=equipment_id
+            )
+        finally:
+            MODEL_PROVIDERS.reset(token)
+        # The final draft's writer ("none" when no model answered: no evidence, deadline...).
+        provider = providers[-1] if providers else "none"
         answer = _norm(state.get("final_response", ""))
         missing = [kw for kw in case.get("must_contain", []) if _norm(kw) not in answer]
         metrics["answer_exact"] = 0.0 if missing else 1.0
@@ -165,6 +195,7 @@ def _eval_retrieval(
         metrics=metrics,
         retrieved=ids[:5],
         reason="; ".join(reasons),
+        provider=provider,
     )
 
 

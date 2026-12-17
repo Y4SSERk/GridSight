@@ -62,7 +62,7 @@ def kind_of(msg: dict[str, Any]) -> str:
     intent = result.get("intent")
     if intent == "clarify":
         return "clarify"
-    if intent == "mcp_history":
+    if intent in ("mcp_history", "open_tickets"):
         return "history"
     if intent == "ticket_draft" or (intent is None and result.get("pending_approval")):
         return "ticket"

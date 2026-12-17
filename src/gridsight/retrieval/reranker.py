@@ -154,11 +154,13 @@ def get_reranker_service(settings: Settings | None = None) -> RerankerService:
     finetuned = Path(cfg.finetuned_reranker_path)
     if (finetuned / "config.json").is_file():
         logger.info("Using fine-tuned reranker from %s", finetuned)
-        return _shared_reranker(str(finetuned), "")
-    return _shared_reranker(cfg.reranker_model, cfg.reranker_revision)
+        return _shared_reranker(str(finetuned), "", cfg.reranker_max_length)
+    return _shared_reranker(cfg.reranker_model, cfg.reranker_revision, cfg.reranker_max_length)
 
 
 @lru_cache(maxsize=2)
-def _shared_reranker(model_name: str, revision: str) -> SentenceTransformerRerankerService:
+def _shared_reranker(
+    model_name: str, revision: str, max_length: int = 512
+) -> SentenceTransformerRerankerService:
     """One loaded cross-encoder per model (and pinned commit) per process."""
-    return SentenceTransformerRerankerService(model_name, revision=revision)
+    return SentenceTransformerRerankerService(model_name, max_length=max_length, revision=revision)

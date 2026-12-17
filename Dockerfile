@@ -1,15 +1,18 @@
-# GridSight API image: API, workflow and the model stack (models download on first use into the
-# hf-cache volume, see docker-compose.yml); Ollama runs outside the container.
+# GridSight image: API, workflow, model stack and web UI, shared by the api, purge and ui services
+# (one image on disk). Models download on first use into the hf-cache volume, see
+# docker-compose.yml; Ollama runs outside the container.
 # Base images pinned by digest (reproducible builds); bump deliberately.
 FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS build
 COPY --from=ghcr.io/astral-sh/uv:0.9@sha256:538e0b39736e7feae937a65983e49d2ab75e1559d35041f9878b7b7e51de91e4 /uv /usr/local/bin/uv
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+# UV_NO_CACHE: the downloaded wheels are installed and dropped, not kept in the build layer
+# (a second copy of the environment, several GB of build cache on the host).
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --extra ui --no-install-project
 COPY src ./src
 COPY alembic.ini ./
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --extra ui
 
 FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 # Tesseract OCR (English) for scanned manual pages, used through PyMuPDF.
@@ -22,6 +25,8 @@ RUN useradd --create-home --uid 10001 gridsight \
  && install -d -o gridsight -g gridsight /home/gridsight/.cache/huggingface
 WORKDIR /app
 COPY --from=build --chown=gridsight:gridsight /app /app
+# Web UI settings (theme, no outside calls); after the environment so an edit is a tiny layer.
+COPY --chown=gridsight:gridsight .streamlit/config.toml ./.streamlit/config.toml
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 LOG_JSON=true
 USER gridsight
 EXPOSE 8000

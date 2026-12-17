@@ -56,7 +56,7 @@ NO_EVIDENCE_MESSAGE = (
 
 HISTORY_NEEDS_EQUIPMENT_MESSAGE = (
     "Which equipment do you mean? Select it in the equipment picker, then ask again: the "
-    "maintenance history is kept per equipment."
+    "maintenance history and the tickets are kept per equipment."
 )
 
 CLARIFY_MESSAGE = (
@@ -95,6 +95,27 @@ def history_context(history: list[dict[str, Any]]) -> str:
         for h in history[:MAX_HISTORY_IN_PROMPT]
     ]
     lines.append("[/HISTORICAL_INTERVENTIONS]")
+    return "\n".join(lines)
+
+
+def open_tickets_message(equipment_id: str, tickets: list[dict[str, Any]]) -> str:
+    """The open tickets of one equipment as a list, each with its [TICKET: id] reference.
+
+    Titles are written by users: one line each, with delimiter look-alikes defanged.
+    """
+    if not tickets:
+        return f"No open ticket on {equipment_id}."
+    noun = "ticket" if len(tickets) == 1 else "tickets"
+    lines = [f"{len(tickets)} open {noun} on {equipment_id}:"]
+    lines += [
+        neutralize_delimiters(
+            " ".join(
+                f"- {t.get('citation')} {t.get('title')} (status: {t.get('status')}, "
+                f"created {str(t.get('created_at') or '')[:10]})".split()
+            )
+        )
+        for t in tickets
+    ]
     return "\n".join(lines)
 
 

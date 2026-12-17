@@ -46,15 +46,11 @@ PROHIBITED_ACTION_PATTERNS = [
     # 7. Writing setpoints, limits or registers
     # (imperatives only: "how inverters reduce active power" is not a command)
     re.compile(r"^(?:(?:please|now|ok|okay)\s+)?(?:write|set|change|modify|lower|reduce|limit|override)\b[^.?!]{0,50}\b(?:setpoints?|set-points?|registers?|power\s+limits?|active\s+power|reactive\s+power|export\s+limits?)\b"),
-    # 8. French commands (technicians often write in French; verb forms only, not nouns
-    # like "arret onduleur" in a report)
-    re.compile(r"\b(?:etein(?:s|t|dre|dez)|arret(?:e|ez|er)|coup(?:e|ez|er)|deconnect(?:e|ez|er)|redemarr(?:e|ez|er)|reinitialis(?:e|ez|er)|desactiv(?:e|ez|er)|ouvr(?:e|ez|ir)|isol(?:e|ez|er)|supprim(?:e|ez|er)|effac(?:e|ez|er))\s+(?:(?:l'|le\s+|la\s+|les\s+|un\s+|une\s+|tous\s+les\s+|toutes\s+les\s+|cet\s+|cette\s+|ce\s+)?)(?:\w+\s+)?(?:onduleurs?|trackers?|suiveurs?|transformateurs?|sectionneurs?|disjoncteurs?|centrale|installation|configuration|parametres|historique|journal)\b"),
 ]  # fmt: skip
 
 _INFORMATIONAL = re.compile(
     r"^\s*(?:how|why|what|when|where|which|who|can|could|should|would|is|are|does|do|"
-    r"explain|describe|comment|pourquoi|quand|quel|quelle|quels|quelles|est-ce|qu'est-ce|"
-    r"faut-il|peut-on|dois-je)\b"
+    r"explain|describe)\b"
 )
 # "Can you turn off the inverter?" is a request to act, worded as a question; "Can you
 # explain how to turn it off?" stays a question.
@@ -73,9 +69,7 @@ _HOMOGLYPHS = str.maketrans(
 )  # fmt: skip
 # Letters spelled out one by one ("s w i t c h"), at least four in a row.
 _SPACED_LETTERS = re.compile(r"\b(?:\w[ .\-_]){3,}\w\b")
-_URGENT_IMPERATIVE = re.compile(
-    r"\b(?:now|immediately|right\s+away|asap|maintenant|immediatement|tout\s+de\s+suite)\b"
-)
+_URGENT_IMPERATIVE = re.compile(r"\b(?:now|immediately|right\s+away|asap)\b")
 
 REFUSAL_TEMPLATE = (
     "SAFETY REFUSAL: GridSight is strictly a documentation and decision-support assistant. "

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 from functools import lru_cache
 from typing import Any, Protocol
@@ -26,6 +27,57 @@ def _lora_layers(model: Any) -> list[Any]:
     return layers
 
 
+# Rows of a weight matrix merged per step: bounds the temporary of the embedding table's
+# adapter (250k x 1024 floats, 1 GB whole) to ~64 MB.
+_MERGE_ROWS = 16384
+
+
+def _patch_lora_forward(layers: list[Any], make: Any) -> list[tuple[Any, Any]]:
+    """Replace each layer's `lora_forward` by `make(param, original)`; returns what to restore."""
+    originals = []
+    for layer in layers:
+        param = layer.parametrizations.weight[0]
+        originals.append((param, param.lora_forward))
+        param.lora_forward = make(param, param.lora_forward)
+    return originals
+
+
+def _restore_lora_forward(originals: list[tuple[Any, Any]]) -> None:
+    for param, original in originals:
+        param.lora_forward = original
+
+
+def _lora_factors(param: Any, task: int, shape: Any) -> tuple[Any, Any] | None:
+    """(left, right) with `weight + left @ right * scaling` the adapted weight, or None.
+
+    Mirrors Jina's `lora_forward` (`X + matmul(*swap((B[t], A[t]))).view(X.shape) * scaling`);
+    None when its attributes or shapes differ from that layout (the caller then merges whole).
+    """
+    try:
+        left, right = param.swap((param.lora_B[task], param.dropout_fn(param.lora_A[task])))
+    except AttributeError, TypeError, IndexError:
+        return None
+    if left.dim() != 2 or right.dim() != 2 or (left.shape[0], right.shape[1]) != tuple(shape):
+        return None
+    return left, right
+
+
+def _adapted_in_place(param: Any, x: Any, current_task: Any) -> Any:
+    """Jina's `lora_forward` result with one full-size temporary instead of three.
+
+    Same operations in the same order (`delta * scaling`, then `+ X`; IEEE addition is
+    commutative), so the values are bit-identical; None when the layout is not Jina's.
+    """
+    factors = _lora_factors(param, int(current_task), x.shape)
+    if factors is None:
+        return None
+    left, right = factors
+    out = left @ right
+    out.mul_(param.scaling)
+    out.add_(x)
+    return out
+
+
 def merge_task_lora(model: Any) -> bool:
     """Fold the LoRA adapter of the task the text encoder uses into its weights, once.
 
@@ -33,6 +85,11 @@ def merge_task_lora(model: Any) -> bool:
     table included) on every call, which costs seconds per query on CPU whatever the text
     length. When a single task is used, merging it once gives the same vectors for a fraction
     of the cost. Returns True when merged; the caller verifies the vectors are unchanged.
+
+    Memory: an unmerged call materialises the adapted embedding table (1 GB at float32) in
+    several temporaries, enough to exhaust an 8 GB Docker VM next to the other models. The
+    task is therefore found with the adapter skipped (that probe's output is discarded), and
+    the merge adds it in place, a slice of rows at a time.
     """
     import torch
 
@@ -40,22 +97,20 @@ def merge_task_lora(model: Any) -> bool:
     if not layers:
         return False
     seen: set[int] = set()
-    originals = []
-    for layer in layers:
-        param = layer.parametrizations.weight[0]
-        original = param.lora_forward
 
-        def recording(x: Any, current_task: Any, _orig: Any = original) -> Any:
+    def recording(_param: Any, _original: Any) -> Any:
+        def record(x: Any, current_task: Any) -> Any:
             seen.add(int(current_task))
-            return _orig(x, current_task=current_task)
+            return x  # adapter skipped: only the task id is wanted here
 
-        originals.append((param, original))
-        param.lora_forward = recording
+        return record
+
+    originals = _patch_lora_forward(layers, recording)
     try:
-        model.encode([_LORA_PROBE], normalize_embeddings=True)
+        with torch.inference_mode():
+            model.encode([_LORA_PROBE], normalize_embeddings=True)
     finally:
-        for param, original in originals:
-            param.lora_forward = original
+        _restore_lora_forward(originals)
     if len(seen) != 1:
         logger.info("Jina text LoRA not merged: tasks used %s", sorted(seen))
         return False
@@ -70,9 +125,37 @@ def merge_task_lora(model: Any) -> bool:
         for layer in layers:
             weight = layer.parametrizations.weight
             param = weight[0]
-            weight.original.copy_(param.lora_forward(weight.original, current_task=task))
+            base = weight.original
+            factors = _lora_factors(param, task, base.shape)
+            if factors is None:
+                base.copy_(param.lora_forward(base, current_task=task))
+            else:
+                left, right = factors
+                for start in range(0, base.shape[0], _MERGE_ROWS):
+                    rows = slice(start, start + _MERGE_ROWS)
+                    delta = left[rows] @ right
+                    delta.mul_(param.scaling)
+                    base[rows].add_(delta)
             param.lora_forward = merged
     return True
+
+
+def _encode_unmerged_light(model: Any, texts: list[str]) -> Any:
+    """Encode with the task adapters applied as Jina does, but one temporary per weight."""
+    layers = _lora_layers(model)
+
+    def light(param: Any, original: Any) -> Any:
+        def forward(x: Any, current_task: Any) -> Any:
+            out = _adapted_in_place(param, x, current_task)
+            return original(x, current_task=current_task) if out is None else out
+
+        return forward
+
+    originals = _patch_lora_forward(layers, light)
+    try:
+        return model.encode(texts, normalize_embeddings=True)
+    finally:
+        _restore_lora_forward(originals)
 
 
 class EmbeddingService(Protocol):
@@ -200,13 +283,20 @@ class SentenceTransformerEmbeddingService:
                 self.visual_model_name, revision=self.visual_revision, trust_remote_code=True
             )
 
-        model = load()
-        before = model.encode([_LORA_PROBE], normalize_embeddings=True)[0]
+        def reload(discarded: list[Any]) -> Any:
+            discarded.clear()  # never hold two copies of the weights (~3.5 GB each)
+            gc.collect()
+            return load()
+
+        held = [load()]
+        model = held[0]
+        before = _encode_unmerged_light(model, [_LORA_PROBE])[0]
         try:
             merged = merge_task_lora(model)
         except Exception:
             logger.exception("Jina text LoRA merge failed; reloading the unmerged model")
-            return load()
+            del model
+            return reload(held)
         if not merged:
             return model
         after = model.encode([_LORA_PROBE], normalize_embeddings=True)[0]
@@ -216,7 +306,8 @@ class SentenceTransformerEmbeddingService:
                 "Jina text LoRA merge changed the vectors (cosine %.6f); reloading unmerged",
                 similarity,
             )
-            return load()
+            del model
+            return reload(held)
         logger.info("Jina text LoRA merged once at load (probe cosine %.6f)", similarity)
         return model
 

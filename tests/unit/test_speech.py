@@ -61,12 +61,6 @@ def test_unusable_recording_is_refused_before_the_model_loads(audio: bytes, reas
     assert transcriber._model is None  # no weights loaded for a recording that cannot be used
 
 
-def test_speech_language_is_a_language_code() -> None:
-    assert Settings(speech_language="fr").speech_language == "fr"
-    with pytest.raises(ValueError, match="speech_language"):
-        Settings(speech_language="french")
-
-
 # ----------------------------------------------------------------------------- /transcribe
 
 

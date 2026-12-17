@@ -149,3 +149,40 @@ def test_canonical_citation_accepts_a_reprocessed_revision_label() -> None:
     match = CANONICAL_CITATION_PATTERN.search(text)
     assert match is not None
     assert match["rev"] == "1.0+202612141937" and match["elem_id"] == "P51-R06"
+
+
+def test_lenticular_bracket_references_expand_like_square_ones() -> None:
+    # gpt-oss (Groq) cites as 【1】; unrecognized, such answers counted as uncited.
+    out, unresolved = _expand("Check the DC string 【1】. Replace the fuse 【2】【3】.")
+    assert out == f"Check the DC string {C1}. Replace the fuse {C2}{C3}."
+    assert unresolved == []
+    _, unresolved = _expand("Unknown 【9】.")
+    assert unresolved == ["【9】"]
+
+
+def test_evaluation_reports_answer_metrics_per_provider() -> None:
+    from gridsight.evaluation.harness import run_evaluation
+    from gridsight.orchestration.model_chain import MODEL_PROVIDERS
+
+    dataset = {"cases": [{"id": f"R{i}", "kind": "retrieval", "query": "AL-01 ?",
+                          "relevant": ["X"], "must_contain": []} for i in range(3)]}  # fmt: skip
+    retrieval = MagicMock()
+    retrieval.search_hybrid.return_value = [ELEMENTS[0]]
+    runs = iter([("groq", True), ("ollama", False), ("groq", True)])
+
+    def run(**_: object) -> dict[str, object]:
+        provider, valid = next(runs)
+        sink = MODEL_PROVIDERS.get()
+        assert sink is not None
+        sink.append(provider)
+        report = CitationReport(is_valid=valid, has_citations=valid, total_citations=int(valid))
+        return {"final_response": "ok", "citation_report": report}
+
+    orchestrator = MagicMock()
+    orchestrator.run.side_effect = run
+    summary = run_evaluation(dataset, retrieval=retrieval, orchestrator=orchestrator).summary()
+    assert summary["by_provider"] == {
+        "groq": {"cases": 2, "answer_exactness": 1.0, "citation_validity": 1.0},
+        "ollama": {"cases": 1, "answer_exactness": 1.0, "citation_validity": 0.0},
+    }
+    assert MODEL_PROVIDERS.get() is None

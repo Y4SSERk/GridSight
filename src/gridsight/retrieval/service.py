@@ -16,6 +16,7 @@ from gridsight.config import Settings, get_settings
 from gridsight.domain.models import EmbeddingModelMismatchError, RetrievedElement
 from gridsight.inference import raise_if_cancelled
 from gridsight.ingestion.embedder import EmbeddingService, get_embedding_service
+from gridsight.observability import timed
 from gridsight.retrieval.citation import (
     CitationReport,
     CitationVerifier,
@@ -136,11 +137,14 @@ class RetrievalService:
         revs = sc.revision_ids
         # 1) Model inference runs sequentially in THIS thread: torch models are neither
         #    thread-safe to lazily load nor faster when run concurrently on CPU.
-        text_vec = self.embedder.embed_text([query])[0] if has_text else None
-        text_visual_vec = (
-            self.embedder.embed_text_for_visual([query])[0] if has_text and include_visual else None
-        )
-        image_vecs = self.embedder.embed_image(images) if images else []
+        with timed("embed"):
+            text_vec = self.embedder.embed_text([query])[0] if has_text else None
+            text_visual_vec = (
+                self.embedder.embed_text_for_visual([query])[0]
+                if has_text and include_visual
+                else None
+            )
+            image_vecs = self.embedder.embed_image(images) if images else []
 
         # 2) Only I/O-bound searches (PostgreSQL, Qdrant) run in parallel.
         jobs: list[tuple[float, Callable[[], list[RetrievedElement]]]] = []
@@ -167,20 +171,21 @@ class RetrievalService:
             for vec in image_vecs
         ]
 
-        futures = [(w, _EXECUTOR.submit(fn)) for w, fn in jobs]
-        channels = [(w, f.result()) for w, f in futures]
-        exact = channels[2][1] if has_text else []
-        non_empty = [(w, c) for w, c in channels if c]
-        if not non_empty:
-            return []
+        with timed("search"):
+            futures = [(w, _EXECUTOR.submit(fn)) for w, fn in jobs]
+            channels = [(w, f.result()) for w, f in futures]
+            exact = channels[2][1] if has_text else []
+            non_empty = [(w, c) for w, c in channels if c]
+            if not non_empty:
+                return []
 
-        fused = reciprocal_rank_fusion(
-            ranked_lists=[c for _, c in non_empty],
-            weights=[w for w, _ in non_empty],
-            k=RRF_K,
-            limit=n * 2,
-        )
-        fused = self.postgres.revalidate_elements(fused, sc.revision_ids, access_groups)
+            fused = reciprocal_rank_fusion(
+                ranked_lists=[c for _, c in non_empty],
+                weights=[w for w, _ in non_empty],
+                k=RRF_K,
+                limit=self._rerank_candidates(n),
+            )
+            fused = self.postgres.revalidate_elements(fused, sc.revision_ids, access_groups)
         if not fused:
             return []
 
@@ -188,7 +193,8 @@ class RetrievalService:
             return fused[:top_k_rerank]
 
         raise_if_cancelled()  # the rerank is the slow step: skip it for a stopped request
-        reranked = self.reranker.rerank(query=query, candidates=fused, top_k=top_k_rerank)
+        with timed("rerank"):
+            reranked = self.reranker.rerank(query=query, candidates=fused, top_k=top_k_rerank)
         # With uploaded photos, keep the best visual match visible even if text rerank drops it.
         if images and not any(el.minio_asset_key for el in reranked):
             top_visual = next((el for el in fused if el.minio_asset_key), None)
@@ -200,6 +206,11 @@ class RetrievalService:
         if not images and not exact and self._below_relevance_floor(reranked):
             return []  # abstain: even the best passage is judged irrelevant by the reranker
         return reranked
+
+    def _rerank_candidates(self, per_channel: int) -> int:
+        """Fused candidates passed to the cross-encoder: its cost grows linearly with them."""
+        cap = self.settings.rerank_max_candidates
+        return min(per_channel * 2, cap) if cap > 0 else per_channel * 2
 
     def _below_relevance_floor(self, elements: list[RetrievedElement]) -> bool:
         """True when a calibrated reranker scores every passage under RETRIEVAL_MIN_RELEVANCE.

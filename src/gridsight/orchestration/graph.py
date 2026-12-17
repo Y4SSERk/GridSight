@@ -6,6 +6,7 @@ Graph (every loop is bounded by BudgetTracker and a wall-clock deadline):
       │
     router ──clarify──► clarify ─► END
       │ ──ticket────► ticket_draft ─► END
+      │ ──tickets───► open_tickets ─► END   (registry listing, no model call)
       │ ──history───► mcp ─► generate
       │ ──documents─► retrieve ─(no evidence, 1 retry)─► broaden ─► retrieve
       │                  └──► generate ─► verify ─(invalid citations & budget left)─► generate
@@ -35,6 +36,7 @@ from gridsight.inference import (
     raise_if_cancelled,
 )
 from gridsight.mcp.server import MaintenanceMCPService
+from gridsight.observability import timed
 from gridsight.orchestration.guards import check_deterministic_safety_guards
 from gridsight.orchestration.model_client import (
     TOKEN_SINK,
@@ -52,6 +54,7 @@ from gridsight.orchestration.prompts import (
     MODEL_UNAVAILABLE_MESSAGE,
     NO_EVIDENCE_MESSAGE,
     OVERLOADED_MESSAGE,
+    open_tickets_message,
     repair_note,
     system_prompt,
 )
@@ -70,11 +73,18 @@ from gridsight.tracing import Tracer
 
 logger = logging.getLogger(__name__)
 
-Intent = Literal["clarify", "ticket_draft", "mcp_history", "document_retrieval"]
+Intent = Literal["clarify", "ticket_draft", "open_tickets", "mcp_history", "document_retrieval"]
 
 _TICKET_PATTERN = re.compile(
     r"\b(create|open|raise|file|log|submit)\s+(an?\s+|the\s+)?(new\s+)?ticket\b|"
     r"\bnew ticket\b",
+    re.IGNORECASE,
+)
+# A listing of the registry ("open tickets on INV-02", "which tickets are still open?").
+# Plural on purpose: "open ticket" alone reads as a request to create one.
+_OPEN_TICKETS_PATTERN = re.compile(
+    r"\b(open|pending|outstanding|active|current|unresolved)\s+(maintenance\s+)?tickets\b|"
+    r"\btickets\s+(are\s+|still\s+|that\s+are\s+)*(open|pending|unresolved)\b",
     re.IGNORECASE,
 )
 _HISTORY_KEYWORDS = (
@@ -88,7 +98,6 @@ _HISTORY_KEYWORDS = (
     "past incidents",
     "previous interventions",
     "previous incidents",
-    "open tickets",
 )
 MAX_RETRIEVAL_ATTEMPTS = 2
 MAX_CITATION_REPAIRS = 1
@@ -143,6 +152,8 @@ def is_abstention(answer: str) -> bool:
 def classify_intent(query: str, has_images: bool) -> Intent:
     """Deterministic, auditable intent classification (no LLM call)."""
     q = query.strip()
+    if _OPEN_TICKETS_PATTERN.search(q):
+        return "open_tickets"
     if _TICKET_PATTERN.search(q):
         return "ticket_draft"
     if any(kw in q.lower() for kw in _HISTORY_KEYWORDS):
@@ -167,7 +178,8 @@ def _generate(
     stop: list[str],
 ) -> str:
     """One model call, recorded as an LLM run when LangSmith tracing is on (no-op otherwise)."""
-    return client.generate(messages, system_prompt=system_prompt, timeout=timeout, stop=stop)
+    with timed("generate"):
+        return client.generate(messages, system_prompt=system_prompt, timeout=timeout, stop=stop)
 
 
 class WorkflowOrchestrator:
@@ -198,6 +210,7 @@ class WorkflowOrchestrator:
         builder.add_node("router", self._router_node)
         builder.add_node("clarify", self._clarify_node)
         builder.add_node("ticket_draft", self._ticket_draft_node)
+        builder.add_node("open_tickets", self._open_tickets_node)
         builder.add_node("mcp", self._mcp_node)
         builder.add_node("retrieve", self._retrieval_node)
         builder.add_node("broaden", self._broaden_node)
@@ -215,6 +228,7 @@ class WorkflowOrchestrator:
             {
                 "clarify": "clarify",
                 "ticket_draft": "ticket_draft",
+                "open_tickets": "open_tickets",
                 "mcp_history": "mcp",
                 "document_retrieval": "retrieve",
             },
@@ -234,6 +248,7 @@ class WorkflowOrchestrator:
         )
         builder.add_edge("clarify", END)
         builder.add_edge("ticket_draft", END)
+        builder.add_edge("open_tickets", END)
         return builder.compile()
 
     # ---- helpers
@@ -278,8 +293,8 @@ class WorkflowOrchestrator:
         """Classify intent once and record it in state (auditable routing decision)."""
         self._stage("Working out what you are asking")
         intent = classify_intent(state.get("query", ""), bool(state.get("images")))
-        if intent == "mcp_history" and not state.get("equipment_id"):
-            # History is kept per equipment: ask which one instead of searching for none.
+        if intent in ("mcp_history", "open_tickets") and not state.get("equipment_id"):
+            # History and tickets are kept per equipment: ask which one instead of guessing.
             return {
                 "intent": "clarify",
                 "clarify_reason": "equipment",
@@ -359,6 +374,13 @@ class WorkflowOrchestrator:
             "mcp_history": self.mcp.get_equipment_history(eq_id),
             "retrieved_evidence": evidence,
         }
+
+    def _open_tickets_node(self, state: AssistantState) -> dict[str, Any]:
+        """List the equipment's open tickets straight from the registry (MCP tool, no model)."""
+        eq_id = state.get("equipment_id", "")
+        self._stage(f"Reading the open tickets of {eq_id}")
+        tickets = self.mcp.get_open_tickets(eq_id)
+        return {"retrieved_evidence": [], "final_response": open_tickets_message(eq_id, tickets)}
 
     def _ticket_draft_node(self, state: AssistantState) -> dict[str, Any]:
         """Propose a ticket and issue a single-use approval token; nothing is created yet."""
@@ -476,9 +498,10 @@ class WorkflowOrchestrator:
 
     def _verify_node(self, state: AssistantState) -> dict[str, Any]:
         self._stage("Checking every citation against the manuals")
-        report = self.retrieval.verify_citations(
-            state.get("final_response", ""), scope=state.get("scope")
-        )
+        with timed("verify"):
+            report = self.retrieval.verify_citations(
+                state.get("final_response", ""), scope=state.get("scope")
+            )
         report = with_unresolved_references(report, state.get("unresolved_citations", []))
         return {"citation_report": report}
 

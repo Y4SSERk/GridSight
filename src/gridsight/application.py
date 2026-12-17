@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from gridsight.config import Settings, get_settings
 from gridsight.inference import QUERY_CANCEL
 from gridsight.mcp.server import MaintenanceMCPService
-from gridsight.observability import METRICS
+from gridsight.observability import METRICS, STAGE_TIMINGS
 from gridsight.orchestration.graph import WorkflowOrchestrator
 from gridsight.orchestration.model_chain import MODEL_PROVIDERS
 from gridsight.orchestration.model_client import TOKEN_SINK
@@ -112,6 +112,8 @@ def ask(
     start = time.perf_counter()
     providers: list[str] = []  # filled by the model chain: which provider wrote each draft
     providers_token = MODEL_PROVIDERS.set(providers)
+    stages: dict[str, float] = {}  # filled by `timed`: milliseconds per step
+    stages_token = STAGE_TIMINGS.set(stages)
     try:
         state = svc.orchestrator.run(
             query=question,
@@ -123,6 +125,7 @@ def ask(
             document_ids=document_ids or None,
         )
     finally:
+        STAGE_TIMINGS.reset(stages_token)
         MODEL_PROVIDERS.reset(providers_token)
     elapsed = time.perf_counter() - start
     report = state.get("citation_report")
@@ -152,6 +155,7 @@ def ask(
                 "model_providers": providers,
                 "cancelled": cancelled,
                 "duration_ms": round(elapsed * 1000),
+                "stages_ms": {k: round(v) for k, v in stages.items()},
             },
         )
     return state

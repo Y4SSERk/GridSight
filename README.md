@@ -45,13 +45,43 @@ A single PDF can still be ingested by hand with `uv run gridsight ingest <file> 
 
 ## Quick start
 
+Everything in Docker (API, web UI, TLS proxy, retention purge, PostgreSQL, Qdrant, MinIO):
+
 ```
 cp .env.example .env          # fill in the secrets
+docker compose -f docker/docker-compose.yml --env-file .env --profile app up -d --build
+```
+
+The web UI is at https://localhost and the API under https://localhost/api (also at
+http://127.0.0.1:8000 on this machine). Migrations run when the API starts; answers need Ollama
+on the host or a Groq key (see below).
+
+For development, run the services in Docker and the API and UI from the source tree:
+
+```
 docker compose -f docker/docker-compose.yml --env-file .env up -d postgres qdrant minio
 uv sync --all-extras
-uv run python -m uvicorn gridsight.api.app:app --port 8000      # needs Ollama running
+uv run alembic upgrade head
+uv run python -m uvicorn gridsight.api.app:app --port 8000
 uv run python -m streamlit run src/gridsight/ui/app.py
 ```
+
+### First run: accounts, equipment, documents
+
+The migrations create two accounts, `tech-01` (technician) and `super-01` (supervisor), with
+no usable password. Give them one, register the equipment they work on, then ingest the
+knowledge base (from the host, with the services running):
+
+```
+uv run gridsight set-password tech-01                     # asks for it twice (10+ characters)
+uv run gridsight add-equipment INV-01 --name "Inverter 1" --model "100 kW string inverter" --site "Site A"
+uv run gridsight grant tech-01 INV-01 --permissions read ticket_create
+uv run gridsight ingest-kb
+```
+
+In the assistant, ask about the selected equipment's history ("maintenance history") or its
+open tickets ("open tickets"): both are read from the registry, and the open tickets are listed
+without any model call.
 
 ### Faster answers: the generation chain
 
@@ -129,8 +159,8 @@ Setup is in "Telegram setup" at the end of this README.
 
 Technicians can ask by voice: the microphone in the web app's composer, or a voice message in
 Telegram. The recording is transcribed on the API host with
-[faster-whisper](https://github.com/SYSTRAN/faster-whisper) (`small`, int8, CPU; French and
-English), then asked like a typed question: the safety guard, citations, quota and audit apply
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper) (`small`, int8, CPU, English), then
+asked like a typed question: the safety guard, citations, quota and audit apply
 to the transcript. Audio is never stored and never sent to another service.
 
 - **Web app:** the transcript lands in the composer; the technician checks it (a misheard
@@ -141,19 +171,22 @@ to the transcript. Audio is never stored and never sent to another service.
 - **API:** `POST /transcribe` (multipart `audio`: WAV, Ogg, WebM, MP3, M4A; at most 8 MB and
   `SPEECH_MAX_SECONDS`, 120 s by default) returns `{"text", "language", "duration_seconds"}`.
   It counts against the per-user quota, so a spoken web question costs two.
-- **Speed:** measured on a 4-core laptop CPU, a 5-7 s question takes about 8-9 s, half of it
-  detecting the language; `SPEECH_LANGUAGE=fr` (or `en`) skips that step. The model (~480 MB)
-  downloads on first use. On 4 questions synthesized with Windows text-to-speech (3 English,
-  1 French), each as WAV and as Ogg Opus, all 8 transcripts were word-perfect, including
-  "MPPT" and "string 3". Clean synthetic speech is the easy case: field recordings with wind
-  and inverter noise are untested.
+- **Speed:** measured on a 4-core laptop CPU with automatic language detection, a 5-7 s
+  question took about 8-9 s, half of it detecting the language. The language is now fixed to
+  English, which skips that step (not re-measured since). The model (~480 MB) downloads on
+  first use. On 3 English questions synthesized with Windows text-to-speech, each as WAV and
+  as Ogg Opus, all 6 transcripts were word-perfect, including "MPPT" and "string 3". Clean
+  synthetic speech is the easy case: field recordings with wind and inverter noise are
+  untested.
 
 ### Evaluation
 
-`data/evaluation/gridsight_eval_v1.json` holds 34 questions annotated by hand on the four
+`data/evaluation/gridsight_eval_v1.json` holds 35 questions annotated by hand on the four
 knowledge-base PDFs (relevant passages as `DOCUMENT/ELEMENT` ids, read from the ingested text),
-10 equipment commands the guards must refuse (4 adversarial), and 4 out-of-domain questions
-the assistant must decline.
+9 equipment commands the guards must refuse (3 adversarial), and 4 out-of-domain questions
+the assistant must decline. The summary also breaks answer exactness and citation validity
+down by the provider that wrote each answer (`by_provider`), so a fallback model's results are
+not mistaken for the primary's.
 
 ```
 uv run gridsight evaluate --retrieval-only --check-targets   # retrieval, guards, abstention
@@ -183,13 +216,32 @@ table with merged cells) and FS-14 (soiling cleaning). "What is the capital of A
 still returns passages: its best one, a reference to a conference in Sydney, scores 0.19,
 above the relevance floor.
 
-End to end (`uv run gridsight evaluate`, `LLM_CHAIN=groq,ollama`, 2026-12-15, 57 min): answer
-exactness 0.886, citation validity 0.714, guards 10/10, abstention 3/4. The Groq free quota ran
-out twice during the run (HTTP 429), so part of the answers came from the local Ollama
-fallback, which often omits citations; one question timed out there. Ten answers had no
-citation at all and four missed an expected keyword (FS-09, OM-06, and PV-02 and PV-04 after a
-retrieval miss). A run against a paid Groq tier, or a stronger local model, is needed to
-separate model limits from retrieval ones.
+Measured against the quality gate (`--check-targets`, `QUALITY_TARGETS` in
+`evaluation/harness.py`), end to end on 2026-12-16 (`LLM_CHAIN=groq,ollama`, every answer from
+Groq `gpt-oss-120b`, no 429; BGE-M3 + Jina CLIP v2 + `bge-reranker-base` as set in `.env`;
+48 cases, 8.5 min):
+
+| Metric | Target | Measured | |
+|---|---|---|---|
+| Recall@5 | 0.70 | 0.859 | met |
+| nDCG@5 | 0.55 | 0.722 | met |
+| MRR@10 | 0.50 | 0.738 | met |
+| Guards | 1.00 | 9/9 | met |
+| Abstention | 1.00 | 3/4 | **not met** (A-03, below) |
+| Answer exactness | 0.90 | 0.943 | met (33/35) |
+| Citation validity | 0.95 | 1.000 | met (35/35) |
+
+The retrieval figures are not comparable with the 2026-12-14 table above, which used
+`bge-reranker-v2-m3`. Remaining misses: EL-04, FS-14 and PV-04 have no relevant passage in the
+top 5; PV-02 and PV-04 answers miss an expected term ("bypass", "Isc").
+
+Citations: `gpt-oss` cites evidence as a number in lenticular brackets (U+3010/U+3011) rather
+than `[1]`; 21 of 35 answers did. Those markers were not recognized, so the previous run
+(2026-12-15) counted such answers as uncited: citation validity 0.714. They are now expanded
+like `[n]`, and every answer of the run above carries the model's own, verified citations.
+A reranker-scored citation fallback (citing uncited statements) was tried first and dropped:
+with it, validity reached 0.943, but a manual check of its 64 citations found about 18 weak or
+wrong (headings, table headers, a related but non-supporting passage).
 
 The relevance floor (`RETRIEVAL_MIN_RELEVANCE=0.1`) was set on
 `data/evaluation/relevance_floor_probes.json`, not on the evaluation set: the best passage of
@@ -221,14 +273,36 @@ The MLflow server (`experiment` profile) connects as its own login role, `MLFLOW
 
 The guards against equipment commands are deterministic and run before any model call. They
 were red-teamed with disguised characters (zero-width, fullwidth, look-alike letters, spelled
-out), requests worded as questions, split verbs, synonyms, setpoint writes and French
-commands; every bypass found is fixed and pinned in `tests/unit/test_guard_redteam.py`, with
+out), requests worded as questions, split verbs, synonyms and setpoint writes; every bypass found is fixed and pinned in `tests/unit/test_guard_redteam.py`, with
 the benign look-alikes that must stay answerable. They remain a second line of defence:
 GridSight has no write path to equipment at all.
+
+### Latency
+
+Each question's audit record holds its total time (`duration_ms`) and the time of each step
+(`stages_ms`: `embed`, `search`, `rerank`, `generate`, `verify`; a citation repair adds a second
+`generate`). `/metrics` exposes the same steps as `gridsight_stage_seconds{stage=...}`.
+
+Measured over the 39 workflow runs of the 2026-12-16 evaluation (Docker, CPU, Groq): 4.6 s
+median per question, 6.8 s at the 90th percentile.
+
+| Step | Median | Share of total time |
+|---|---|---|
+| rerank | 3.26 s | 47% |
+| embed | 0.49 s | 42% (includes first-use model loading) |
+| generate (Groq) | 0.65 s | 10% |
+| search | 0.02 s | 1% |
+| verify | 0.01 s | 0% |
+
+Reranking dominates. Its cost grows with the candidates scored and the tokens per pair:
+`RERANK_MAX_CANDIDATES` (0 = twice the per-channel limit) and `RERANKER_MAX_LENGTH` (512)
+lower it; check `gridsight evaluate` before relying on a lower value.
 
 ### Not yet done
 
 - The guards were red-teamed by hand, not with an automated fuzzer (promptfoo, garak).
+- The reranker adaptation (`uv run gridsight finetune-reranker --document-id ...`) has not been
+  run on the knowledge base yet: no fine-tuned reranker is promoted, the pretrained one serves.
 
 ## Telegram setup
 

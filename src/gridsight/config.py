@@ -107,12 +107,10 @@ class Settings(BaseSettings):
     # Fine-tuned reranker checkpoint (`gridsight finetune-reranker`); used when the directory
     # exists, otherwise the pretrained `reranker_model` is loaded.
     finetuned_reranker_path: str = "models/reranker-finetuned"
-    # Speech-to-text for spoken questions (faster-whisper, local CPU). "small" understands
-    # French and English; Systran/faster-whisper-base is faster, -medium more accurate.
+    # Speech-to-text for spoken questions (faster-whisper, local CPU, English).
+    # Systran/faster-whisper-base is faster, -medium more accurate.
     speech_model: str = "Systran/faster-whisper-small"
     speech_model_revision: str = "536b0662742c02347bc0e980a01041f333bce120"
-    # Language of the recordings ("fr", "en"); empty: detected for each recording.
-    speech_language: str = Field(default="", pattern=r"^([a-z]{2,3})?$")
     speech_max_seconds: int = Field(default=120, ge=5, le=600)
     # Knowledge base: source PDFs in <dir>/source_pdfs, catalogue in <dir>/manifest.json.
     knowledge_base_dir: str = "data/knowledge_base"
@@ -122,6 +120,11 @@ class Settings(BaseSettings):
     # apart from the evaluation set): in-domain best passages scored 0.237 to 0.999, off-topic
     # ones that passed the term check at most 0.022; 0.1 sits in that gap.
     retrieval_min_relevance: float = Field(default=0.1, ge=0.0, lt=1.0)
+    # Reranking is the slowest step of a question on CPU (about half of it, measured): its cost
+    # grows with the fused candidates scored (0 = twice the per-channel limit) and with the
+    # tokens per (question, passage) pair.
+    rerank_max_candidates: int = Field(default=0, ge=0, le=50)
+    reranker_max_length: int = Field(default=512, ge=128, le=8192)
 
     # --- OCR of scanned pages (Tesseract + these language packs; see README) ---
     ocr_languages: str = "eng"

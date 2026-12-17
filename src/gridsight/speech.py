@@ -22,14 +22,14 @@ logger = logging.getLogger(__name__)
 # ~4 min of 16 kHz mono WAV (the web recorder), far more as Opus (Telegram).
 MAX_AUDIO_BYTES = 8 * 1024 * 1024
 
-# Bias the decoder towards the domain's spelling (never part of the output). One per language:
-# a mixed prompt pulls French spellings into English speech ("photovoltaïque string").
-_VOCABULARY = {
-    "en": "Photovoltaic maintenance: inverter, string, combiner box, MPPT, IV curve, "
-    "electroluminescence, thermography, hotspot, PID, bypass diode, tracker, SCADA.",
-    "fr": "Maintenance photovoltaïque : onduleur, chaîne, boîte de jonction, MPPT, courbe IV, "
-    "électroluminescence, thermographie, point chaud, PID, diode bypass, tracker, SCADA.",
-}
+# Questions are asked in English: a fixed language skips Whisper's language detection, about
+# half of the transcription time on CPU.
+LANGUAGE = "en"
+# Bias the decoder towards the domain's spelling (never part of the output).
+_VOCABULARY = (
+    "Photovoltaic maintenance: inverter, string, combiner box, MPPT, IV curve, "
+    "electroluminescence, thermography, hotspot, PID, bypass diode, tracker, SCADA."
+)
 # Greedy decoding: on CPU it is BEAM_SIZE times cheaper than beam search, at the same
 # accuracy on short, clear questions (measured on synthesized PV questions).
 _BEAM_SIZE = 1
@@ -53,11 +53,10 @@ class SpeechTranscriber(Protocol):
 class WhisperTranscriber:
     """faster-whisper on CPU (int8), loaded on first use under the shared model lock."""
 
-    def __init__(self, model: str, revision: str, max_seconds: int, language: str = "") -> None:
+    def __init__(self, model: str, revision: str, max_seconds: int) -> None:
         self.model_name = model
         self.revision = revision or None
         self.max_seconds = max_seconds
-        self.language = language or None  # None: Whisper detects it
         self._model: Any = None
 
     def transcribe(self, audio: bytes) -> Transcript:
@@ -77,20 +76,18 @@ class WhisperTranscriber:
             raise AudioRejectedError("The recording could not be decoded") from exc
         with model_slot():
             model = self._load()
-            # The language is known before decoding, so the vocabulary prompt can match it.
-            language = self.language or model.detect_language(samples)[0]
             segments, info = model.transcribe(
                 samples,
-                language=language,
+                language=LANGUAGE,
                 beam_size=_BEAM_SIZE,
                 vad_filter=True,  # skips silence, where Whisper tends to invent text
-                initial_prompt=_VOCABULARY.get(language),
+                initial_prompt=_VOCABULARY,
                 condition_on_previous_text=False,
             )
             text = " ".join(segment.text.strip() for segment in segments).strip()
         if not text:
             raise AudioRejectedError("No speech was recognised in the recording")
-        return Transcript(text, language, round(float(info.duration), 1))
+        return Transcript(text, LANGUAGE, round(float(info.duration), 1))
 
     def _load(self) -> Any:
         if self._model is None:
@@ -126,16 +123,14 @@ def _probe_duration(audio: bytes) -> float:
 
 
 @lru_cache(maxsize=2)
-def _shared(model: str, revision: str, max_seconds: int, language: str) -> WhisperTranscriber:
-    return WhisperTranscriber(model, revision, max_seconds, language)
+def _shared(model: str, revision: str, max_seconds: int) -> WhisperTranscriber:
+    return WhisperTranscriber(model, revision, max_seconds)
 
 
 def get_speech_transcriber(settings: Settings | None = None) -> SpeechTranscriber:
     """The process-wide transcriber for the configured model (loaded lazily, never simulated)."""
     cfg = settings or get_settings()
-    return _shared(
-        cfg.speech_model, cfg.speech_model_revision, cfg.speech_max_seconds, cfg.speech_language
-    )
+    return _shared(cfg.speech_model, cfg.speech_model_revision, cfg.speech_max_seconds)
 
 
 def transcribe_before(settings: Settings, audio: bytes) -> Transcript:

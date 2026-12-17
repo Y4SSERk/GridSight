@@ -5,6 +5,7 @@
 .ruff_cache
 .pytest_cache
 .env
+.streamlit/secrets.toml
 tests
 models
 mlruns

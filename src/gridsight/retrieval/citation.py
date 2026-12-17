@@ -31,12 +31,14 @@ SHORT_CITATION_PATTERN = re.compile(
 )
 
 # Evidence-number references written by the model: [1], [2, 3], [1-3], [#2], [Evidence 2],
-# (EVIDENCE #2). Small models follow this far more reliably than the canonical format; the
-# numbers are expanded into canonical citations in code (expand_numbered_citations).
+# (EVIDENCE #2), and the number in lenticular brackets U+3010/U+3011 (gpt-oss on Groq cites
+# this way: 21 of 35 answers, measured). Small models follow numbers far more reliably than the
+# canonical format; they are expanded into canonical citations in code (expand_numbered_citations).
 _NUM_LIST = r"#?\s*\d{1,2}(?:\s*(?:,|;|-|\u2013|and)\s*#?\s*\d{1,2})*"  # ranges: hyphen or en dash
 NUMBERED_CITATION_PATTERN = re.compile(
     rf"\[\s*(?:(?:EVIDENCE|SOURCE|REF)\s*)?(?P<nums>{_NUM_LIST})\s*\]"
-    rf"|\(\s*(?:EVIDENCE|SOURCE)\s*(?P<pnums>{_NUM_LIST})\s*\)",
+    rf"|\(\s*(?:EVIDENCE|SOURCE)\s*(?P<pnums>{_NUM_LIST})\s*\)"
+    rf"|\u3010\s*(?:(?:EVIDENCE|SOURCE|REF)\s*)?(?P<lnums>{_NUM_LIST})\s*\u3011",
     re.IGNORECASE,
 )
 
@@ -153,7 +155,7 @@ def expand_numbered_citations(
     unresolved: list[str] = []
 
     def repl(m: re.Match[str]) -> str:
-        nums = _parse_numbers(m.group("nums") or m.group("pnums"))
+        nums = _parse_numbers(m.group("nums") or m.group("pnums") or m.group("lnums"))
         if not nums or any(not 1 <= n <= len(elements) for n in nums):
             unresolved.append(m.group(0))
             return m.group(0)

@@ -1,4 +1,5 @@
-# TLS termination in front of the GridSight API (docker-compose.yml, service `proxy`).
+# TLS termination in front of GridSight (docker-compose.yml, service `proxy`): the web UI at /,
+# the API under /api (prefix stripped: https://<site>/api/health reaches the API's /health).
 {
 	# No admin API: the configuration is this file, read at start.
 	admin off
@@ -12,9 +13,16 @@
 
 	# Caddy replaces any X-Forwarded-For sent by the client with the real client address
 	# (no trusted_proxies here), so the API's login lockout and audit log see the true IP.
-	reverse_proxy api:8000 {
-		# Answers are streamed (NDJSON): forward each line as soon as it is written.
-		flush_interval -1
+	handle_path /api/* {
+		reverse_proxy api:8000 {
+			# Answers are streamed (NDJSON): forward each line as soon as it is written.
+			flush_interval -1
+		}
+	}
+
+	# Streamlit (its websocket is proxied as is).
+	handle {
+		reverse_proxy ui:8501
 	}
 
 	header {
