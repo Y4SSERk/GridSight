@@ -328,6 +328,9 @@ class WorkflowOrchestrator:
             include_visual=True,
             query_images=state.get("images") or None,
             scope=scope,
+            # A broadened retry finds candidates with key terms only; relevance is still
+            # judged against the question actually asked.
+            judge_query=state.get("query") or None,
         )
         return {
             "scope": scope,

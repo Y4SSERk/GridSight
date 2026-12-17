@@ -246,3 +246,50 @@ def test_relevance_floor_is_off_at_zero_and_for_uncalibrated_rerankers() -> None
     assert _floor_service(0.05, 0.0).search_hybrid(query=query, access_groups=["t"])
     uncalibrated = _floor_service(0.05, 0.3, calibrated=False)
     assert uncalibrated.search_hybrid(query=query, access_groups=["t"])
+
+
+class _QueryScoredReranker(_CalibratedReranker):
+    """Scores by the query it is given: the keyword-only retry looks relevant, the question not."""
+
+    def __init__(self) -> None:
+        super().__init__(0.0)
+        self.queries: list[str] = []
+
+    def rerank(
+        self, query: str, candidates: list[RetrievedElement], top_k: int = 3
+    ) -> list[RetrievedElement]:
+        self.queries.append(query)
+        self.score = 0.6 if query == "australia capital" else 0.02
+        return super().rerank(query, candidates, top_k)
+
+
+def test_broadened_retry_is_judged_against_the_question_asked() -> None:
+    """A-03: "australia capital" matches a bibliography line; the question asked does not."""
+    svc = _floor_service(0.0, 0.1)
+    reranker = _QueryScoredReranker()
+    svc.reranker = reranker
+    question = "What is the capital of Australia?"
+    # Judged on the keywords alone, the off-topic passage would pass the floor ...
+    assert svc.search_hybrid(query="australia capital", access_groups=["t"])
+    # ... judged on the question, it does not: the workflow abstains.
+    assert (
+        svc.search_hybrid(query="australia capital", access_groups=["t"], judge_query=question)
+        == []
+    )
+    assert reranker.queries[-1] == question
+
+
+def test_workflow_retry_passes_the_original_question_as_judge() -> None:
+    from gridsight.config import Settings
+    from gridsight.orchestration.graph import WorkflowOrchestrator
+
+    retrieval = MagicMock()
+    retrieval.search_hybrid.return_value = []
+    orch = WorkflowOrchestrator(Settings(), retrieval_service=retrieval, mcp_service=MagicMock())
+    orch._scope = MagicMock(return_value=MagicMock(revision_ids=[1]))  # type: ignore[method-assign]
+    state = {"query": "What is the capital of Australia?", "search_query": "australia capital",
+             "access_groups": ["t"], "retrieval_attempts": 1}  # fmt: skip
+    orch._retrieval_node(state)  # type: ignore[arg-type]
+    kwargs = retrieval.search_hybrid.call_args.kwargs
+    assert kwargs["query"] == "australia capital"
+    assert kwargs["judge_query"] == "What is the capital of Australia?"

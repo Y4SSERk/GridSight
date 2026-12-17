@@ -110,8 +110,14 @@ class RetrievalService:
         query_images: list[bytes] | None = None,
         document_ids: list[str] | None = None,
         scope: RetrievalScope | None = None,
+        judge_query: str | None = None,
     ) -> list[RetrievedElement]:
         """End-to-end hybrid multimodal retrieval.
+
+        `judge_query`: the question relevance is judged against (rerank, grounding, floor) when
+        `query` is only a relaxed form of it used to find candidates. A keyword-only retry
+        ("australia capital") matches an off-topic passage far better than the question asked,
+        so judging it would let out-of-domain questions through.
 
         1. Fail closed on empty access groups or empty text+images.
         2. Resolve the scope (active revisions visible to the caller) once.
@@ -194,14 +200,15 @@ class RetrievalService:
 
         raise_if_cancelled()  # the rerank is the slow step: skip it for a stopped request
         with timed("rerank"):
-            reranked = self.reranker.rerank(query=query, candidates=fused, top_k=top_k_rerank)
+            judged = judge_query or query
+            reranked = self.reranker.rerank(query=judged, candidates=fused, top_k=top_k_rerank)
         # With uploaded photos, keep the best visual match visible even if text rerank drops it.
         if images and not any(el.minio_asset_key for el in reranked):
             top_visual = next((el for el in fused if el.minio_asset_key), None)
             if top_visual is not None:
                 reranked = [*reranked[: max(0, top_k_rerank - 1)], top_visual]
 
-        if not images and not exact and not self._has_grounding(query, reranked):
+        if not images and not exact and not self._has_grounding(judged, reranked):
             return []  # abstain: evidence shares no code and too few query terms
         if not images and not exact and self._below_relevance_floor(reranked):
             return []  # abstain: even the best passage is judged irrelevant by the reranker
