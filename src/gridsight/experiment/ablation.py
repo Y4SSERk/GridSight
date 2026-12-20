@@ -108,11 +108,11 @@ ABLATION_CONDITIONS: list[AblationCondition] = [
     ),
     AblationCondition(
         name="pretrained_reranker",
-        description="Pretrained BGE-Reranker-v2-m3 (no domain fine-tuning)",
+        description="Pretrained cross-encoder (RERANKER_MODEL, no domain fine-tuning)",
     ),
     AblationCondition(
         name="finetuned_reranker",
-        description="BGE-Reranker-v2-m3 fine-tuned on knowledge-base domain triplets",
+        description="The cross-encoder fine-tuned on knowledge-base domain triplets",
     ),
 ]
 
@@ -133,7 +133,7 @@ class AblationRunner:
     (plus MRR@3, Hit@1, Hit@3). Nothing is simulated:
 
     - no_reranker: RRF order (NoOpRerankerService).
-    - pretrained_reranker: the configured pretrained cross-encoder (BGE-Reranker-v2-m3).
+    - pretrained_reranker: the configured pretrained cross-encoder (RERANKER_MODEL).
     - finetuned_reranker: the fine-tuned checkpoint; skipped (and reported) when there is none.
     """
 

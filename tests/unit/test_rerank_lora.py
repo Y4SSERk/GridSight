@@ -704,3 +704,15 @@ def test_resumed_build_reuses_cached_shortlists_and_scores(tmp_path: Path) -> No
     resumed.retrieval.fused_candidates = no_search  # type: ignore[method-assign]
     resumed.scorer.score_pairs = no_scoring  # type: ignore[method-assign]
     assert resumed.build().records == expected
+
+
+def test_reranker_import_service_pins_the_locked_peft_and_accelerate() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    compose = (root / "docker" / "docker-compose.yml").read_text(encoding="utf-8")
+    lock = (root / "uv.lock").read_text(encoding="utf-8")
+    for package in ("peft", "accelerate"):
+        locked = re.search(rf'name = "{package}"\nversion = "([^"]+)"', lock)
+        assert locked, package
+        assert f"{package}=={locked.group(1)}" in compose, package

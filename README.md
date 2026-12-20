@@ -8,8 +8,8 @@ MCP tools.
 
 Implemented: ingestion, hybrid retrieval (PostgreSQL + Qdrant + MinIO), citation verification,
 LangGraph orchestration, approval-gated tickets, MCP tools, the API, the Streamlit UI, a
-Telegram channel, optional LangSmith tracing, and an evaluation set annotated
-on the knowledge base.
+Telegram channel, optional LangSmith tracing, an evaluation set annotated
+on the knowledge base, and a reranker fine-tuned on it (LoRA, promoted only through a gate).
 The knowledge base below is catalogued; ingest it before first use.
 
 Planned, not implemented: a deep-learning anomaly detector for electroluminescence images.
@@ -249,6 +249,68 @@ The relevance floor (`RETRIEVAL_MIN_RELEVANCE=0.1`) was set on
 check or scored at most 0.022. Raising the floor to catch A-03 would mean tuning on the
 evaluation set, and would come close to rejecting a real question.
 
+### Fine-tuning the reranker (LoRA, trained on Kaggle)
+
+The reranker decides which retrieved passages the answer model reads first. A LoRA adapter
+(r=16 on the attention's query/key/value, 0.53% of the 278M weights trained) adapts it to the
+knowledge base; training runs on a free Kaggle T4 GPU in about 2 minutes, and a gate on this
+machine promotes the result only if it ranks better than the pretrained model.
+
+1. **Build the dataset** (services up, from the host). Questions are written for sampled
+   passages, checked for answerability, then paired with hard negatives mined from the live
+   retrieval shortlist; negatives an LLM judges relevant are relabelled, out-of-domain
+   questions are added, and every question close to the evaluation set or the relevance-floor
+   probes is dropped. Splits are by page block, so neighbouring passages never straddle train
+   and test.
+
+   ```
+   uv run gridsight build-rerank-dataset --out data/finetuning/v1 --max-passages 400
+   ```
+
+   The prompts go to `LLM_CHAIN` (or `--llm`). With `--llm deferred` no API is called: the
+   pending prompts are written to `pending_prompts.jsonl`, their replies are appended to
+   `llm_cache.jsonl` (`{"key", "reply"}`), and the command is run again until nothing is
+   pending. Replies, shortlists and reranker scores are cached, so a re-run resumes in seconds.
+   Read `audit_sample.csv` before training.
+
+2. **Bundle it for Kaggle**: `uv run gridsight kaggle-bundle --data data/finetuning/v1 --out
+   data/finetuning/v1_bundle`. Upload the folder's five files as a private Kaggle Dataset,
+   create a notebook from it, import `gridsight_reranker_lora.ipynb`, set **Accelerator: GPU
+   T4 x2** and **Internet: on** (both need a verified phone number), and run the setup and pilot
+   cells. Then **Save Version → Save & Run All**: the trainer measures the pretrained model
+   first and saves the adapter only if a validation epoch beats it (nDCG@5, early stop).
+
+3. **Import it.** Put the version's output `gridsight_reranker_lora.zip` in `data/finetuning/`,
+   then:
+
+   ```
+   docker compose -f docker/docker-compose.yml --env-file .env --profile finetune run --rm reranker-import
+   ```
+
+   The import checks that the run was trained on this dataset (base model, revision, data
+   hash), merges the adapter, and runs the held-out test questions through the real retrieval
+   pipeline with both rerankers. It promotes the merged model to `models/reranker-finetuned`
+   only if nDCG@5 rises by at least 0.01, MRR@10 drops by no more than 0.01, out-of-domain
+   questions are refused at least as often, and the evaluation set's nDCG@5 does not regress;
+   otherwise the candidate is deleted. Either way the figures are written to
+   `models/reranker-finetuned.report.json`. Restart the API to use a promoted model; delete the
+   folder (and restart) to go back to the pretrained one.
+
+Measured on 2026-12-20: dataset of 400 passages (935 groups: 605 train, 139 validation, 191
+test, out-of-domain included; question prompts answered by Claude Opus 5.5 with `--llm
+deferred`), LoRA on `bge-reranker-base`, best of 2 epochs, 112 s of training. Test split
+(180 in-domain questions, full retrieval pipeline, CPU):
+
+| Reranker | Hit@1 | Hit@3 | Recall@5 | nDCG@5 | MRR@10 |
+|---|---|---|---|---|---|
+| None (RRF fusion) | 0.467 | 0.611 | 0.672 | 0.572 | 0.554 |
+| Pretrained | 0.500 | 0.617 | 0.667 | 0.575 | 0.565 |
+| **Fine-tuned (promoted)** | **0.544** | **0.650** | 0.667 | **0.605** | **0.599** |
+
+Out-of-domain test questions refused: 10/11 → 11/11. Evaluation set (hand-annotated, never
+trained on) nDCG@5: 0.722 → 0.761. Recall@5 is unchanged because the reranker only reorders
+the retrieved shortlist; the gain is the right passage moving to the top.
+
 ### Database roles (least privilege)
 
 Migration 007 creates the group role `gridsight_app`: it reads and writes rows, appends to the
@@ -301,8 +363,8 @@ lower it; check `gridsight evaluate` before relying on a lower value.
 ### Not yet done
 
 - The guards were red-teamed by hand, not with an automated fuzzer (promptfoo, garak).
-- The reranker adaptation (`uv run gridsight finetune-reranker --document-id ...`) has not been
-  run on the knowledge base yet: no fine-tuned reranker is promoted, the pretrained one serves.
+- The end-to-end evaluation (`--check-targets`) has not been re-run with the fine-tuned
+  reranker; the figures above it predate it.
 
 ## Telegram setup
 

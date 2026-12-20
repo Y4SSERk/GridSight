@@ -45,8 +45,13 @@ def notebook(peft_version: str) -> dict[str, Any]:
    is downloaded from Hugging Face; both need a verified phone number).
 2. **Add Input** → this bundle (uploaded as a private Dataset).
 3. **Save Version → Save & Run All**: the run continues after you close the tab.
-4. Download `gridsight_reranker_lora.zip` from the version's **Output**, then on your machine:
-   `uv run gridsight import-reranker-adapter --adapter gridsight_reranker_lora.zip --data <dataset folder>`
+4. Download `gridsight_reranker_lora.zip` from the version's **Output** into GridSight's
+   `data/finetuning/`, then run the promotion gate (README, "Fine-tuning the reranker"):
+
+   ```
+   docker compose -f docker/docker-compose.yml --env-file .env --profile finetune \\
+     run --rm reranker-import
+   ```
 """,
         ),
         _cell(

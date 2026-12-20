@@ -156,8 +156,8 @@ class SentenceTransformerRerankerService:
 def get_reranker_service(settings: Settings | None = None) -> RerankerService:
     """Shared reranker: a promoted fine-tuned checkpoint when there is one, else pretrained.
 
-    A checkpoint promoted by `gridsight finetune-reranker` (it beat the pretrained model on the
-    held-out ablation) replaces the pretrained reranker.
+    A checkpoint promoted by the adapter import or `gridsight finetune-reranker` (it beat the
+    pretrained model on the held-out test questions) replaces the pretrained reranker.
     """
     cfg = settings or get_settings()
     finetuned = Path(cfg.finetuned_reranker_path)

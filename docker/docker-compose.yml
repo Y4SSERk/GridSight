@@ -205,7 +205,7 @@ services:
       # Model weights: the hfcache volume by default; HF_CACHE_DIR in .env shares a host folder
       # instead (one copy, outside Docker's disk image).
       - ${HF_CACHE_DIR:-hfcache}:/home/gridsight/.cache/huggingface
-      # Fine-tuned reranker promoted by `gridsight finetune-reranker` (optional).
+      # Fine-tuned reranker promoted by the reranker-import service (optional; loaded when present).
       - ../models:/app/models:ro
       # Knowledge-base PDFs placed manually on the host (read by `gridsight ingest`).
       - ../data/knowledge_base:/app/data/knowledge_base:ro
@@ -225,6 +225,61 @@ services:
           # Below the WSL VM's 8 GB so that an overrun restarts the API, not Docker itself.
           memory: ${API_MEMORY_LIMIT:-6G}
           pids: 512
+
+  # ---------------------------------------------------------------------------
+  # Reranker adapter import (one-off: docker compose --profile finetune run --rm reranker-import)
+  # Checks a LoRA run trained on Kaggle against its dataset, merges it, and promotes it to
+  # models/reranker-finetuned only if it passes the gate (README, "Fine-tuning the reranker").
+  # peft is not in the image (experiment extra): it is installed into /tmp for this run only.
+  # ---------------------------------------------------------------------------
+  reranker-import:
+    profiles: ["finetune"]
+    image: gridsight-api:latest
+    <<: *no-new-privileges
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    env_file: ../.env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+      MINIO_ENDPOINT: minio:9000
+      HF_HOME: /home/gridsight/.cache/huggingface
+      FINETUNED_RERANKER_PATH: models/reranker-finetuned
+      PYTHONPATH: /tmp/extra
+    volumes:
+      - ${HF_CACHE_DIR:-hfcache}:/home/gridsight/.cache/huggingface
+      - ../models:/app/models
+      - ../data/finetuning:/app/data/finetuning
+      - ../data/evaluation:/app/data/evaluation:ro
+    # Versions as in uv.lock; the rest of their dependencies are already in the image.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        /usr/local/bin/python -m pip install --quiet --no-cache-dir --no-deps
+        --disable-pip-version-check --target /tmp/extra peft==0.22.0 accelerate==1.16.0
+        && exec gridsight import-reranker-adapter "$$@"
+      - reranker-import
+    command:
+      - --adapter
+      - data/finetuning/gridsight_reranker_lora.zip
+      - --data
+      - data/finetuning/v1
+    deploy:
+      resources:
+        limits:
+          memory: ${API_MEMORY_LIMIT:-6G}
 
   # ---------------------------------------------------------------------------
   # Web UI (Streamlit, opt-in with the API): same image, talks to the API over the compose
