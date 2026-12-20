@@ -109,6 +109,15 @@ class SentenceTransformerRerankerService:
         """Load the cross-encoder now instead of on the first query."""
         _ = self.model
 
+    def score_pairs(self, query: str, passages: list[str]) -> list[float]:
+        """Relevance probability of each passage for `query`, in input order."""
+        if not passages:
+            return []
+        pairs: list[Any] = [(query, p) for p in passages]
+        with model_slot():
+            scores: Any = self.model.predict(pairs)
+        return [float(s) for s in scores]
+
     def rerank(
         self,
         query: str,

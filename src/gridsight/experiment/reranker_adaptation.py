@@ -56,6 +56,23 @@ def promotion_decision(pretrained: Any, finetuned: Any) -> tuple[bool, str]:
     )
 
 
+def promote_or_discard(candidate: Path, final_dir: Path, promoted: bool) -> None:
+    """Move a promoted candidate to `final_dir` (which the API loads); delete it otherwise."""
+    if promoted:
+        shutil.rmtree(final_dir, ignore_errors=True)
+        candidate.rename(final_dir)
+    else:
+        shutil.rmtree(candidate, ignore_errors=True)
+
+
+def write_report(final_dir: Path, report: dict[str, Any]) -> Path:
+    """Write `<final_dir>.report.json` (kept whether or not the checkpoint was promoted)."""
+    final_dir.parent.mkdir(parents=True, exist_ok=True)
+    report_path = final_dir.with_name(f"{final_dir.name}.report.json")
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    return report_path
+
+
 def reference_ndcg(
     settings: Settings, dataset: dict[str, Any], checkpoint: str
 ) -> dict[str, float]:
@@ -144,11 +161,7 @@ def run_reranker_adaptation(
         )
         promoted = promoted and ref_ok
 
-    if promoted:
-        shutil.rmtree(final_dir, ignore_errors=True)
-        candidate.rename(final_dir)
-    else:
-        shutil.rmtree(candidate, ignore_errors=True)
+    promote_or_discard(candidate, final_dir, promoted)
 
     report: dict[str, Any] = {
         "document_id": document_id,
@@ -173,9 +186,7 @@ def run_reranker_adaptation(
         "checkpoint": str(final_dir) if promoted else None,
         "decision": decision,
     }  # fmt: skip
-    final_dir.parent.mkdir(parents=True, exist_ok=True)
-    report_path = final_dir.with_name(f"{final_dir.name}.report.json")
-    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    report_path = write_report(final_dir, report)
     logger.info("Reranker adaptation: %s (report: %s)", report["decision"], report_path)
 
     if log_to_mlflow:

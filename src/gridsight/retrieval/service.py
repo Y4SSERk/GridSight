@@ -138,6 +138,58 @@ class RetrievalService:
         if sc.is_empty:
             return []
 
+        fused, exact = self._fuse(
+            query, images, include_visual, sc, access_groups, limit_per_channel
+        )
+        if not fused:
+            return []
+
+        if not has_text:
+            return fused[:top_k_rerank]
+
+        raise_if_cancelled()  # the rerank is the slow step: skip it for a stopped request
+        with timed("rerank"):
+            judged = judge_query or query
+            reranked = self.reranker.rerank(query=judged, candidates=fused, top_k=top_k_rerank)
+        # With uploaded photos, keep the best visual match visible even if text rerank drops it.
+        if images and not any(el.minio_asset_key for el in reranked):
+            top_visual = next((el for el in fused if el.minio_asset_key), None)
+            if top_visual is not None:
+                reranked = [*reranked[: max(0, top_k_rerank - 1)], top_visual]
+
+        if not images and not exact and not self._has_grounding(judged, reranked):
+            return []  # abstain: evidence shares no code and too few query terms
+        if not images and not exact and self._below_relevance_floor(reranked):
+            return []  # abstain: even the best passage is judged irrelevant by the reranker
+        return reranked
+
+    def fused_candidates(
+        self,
+        query: str,
+        access_groups: list[str],
+        scope: RetrievalScope,
+        limit_per_channel: int = 10,
+    ) -> list[RetrievedElement]:
+        """The text candidates the reranker would receive, in RRF order (no rerank, no abstain).
+
+        Used to mine training negatives from exactly the shortlist the reranker sees.
+        """
+        if not access_groups or not query.strip() or scope.is_empty:
+            return []
+        fused, _ = self._fuse(query, [], False, scope, access_groups, limit_per_channel)
+        return fused
+
+    def _fuse(
+        self,
+        query: str,
+        images: list[bytes],
+        include_visual: bool,
+        sc: RetrievalScope,
+        access_groups: list[str],
+        limit_per_channel: int,
+    ) -> tuple[list[RetrievedElement], list[RetrievedElement]]:
+        """Embed, search every channel, fuse (RRF) and revalidate; returns (fused, exact hits)."""
+        has_text = bool(query and query.strip())
         n = limit_per_channel
         groups = access_groups
         revs = sc.revision_ids
@@ -183,7 +235,7 @@ class RetrievalService:
             exact = channels[2][1] if has_text else []
             non_empty = [(w, c) for w, c in channels if c]
             if not non_empty:
-                return []
+                return [], exact
 
             fused = reciprocal_rank_fusion(
                 ranked_lists=[c for _, c in non_empty],
@@ -192,27 +244,7 @@ class RetrievalService:
                 limit=self._rerank_candidates(n),
             )
             fused = self.postgres.revalidate_elements(fused, sc.revision_ids, access_groups)
-        if not fused:
-            return []
-
-        if not has_text:
-            return fused[:top_k_rerank]
-
-        raise_if_cancelled()  # the rerank is the slow step: skip it for a stopped request
-        with timed("rerank"):
-            judged = judge_query or query
-            reranked = self.reranker.rerank(query=judged, candidates=fused, top_k=top_k_rerank)
-        # With uploaded photos, keep the best visual match visible even if text rerank drops it.
-        if images and not any(el.minio_asset_key for el in reranked):
-            top_visual = next((el for el in fused if el.minio_asset_key), None)
-            if top_visual is not None:
-                reranked = [*reranked[: max(0, top_k_rerank - 1)], top_visual]
-
-        if not images and not exact and not self._has_grounding(judged, reranked):
-            return []  # abstain: evidence shares no code and too few query terms
-        if not images and not exact and self._below_relevance_floor(reranked):
-            return []  # abstain: even the best passage is judged irrelevant by the reranker
-        return reranked
+        return fused, exact
 
     def _rerank_candidates(self, per_channel: int) -> int:
         """Fused candidates passed to the cross-encoder: its cost grows linearly with them."""

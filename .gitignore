@@ -34,3 +34,6 @@ data/knowledge_base/processed/*
 
 # Local MLflow tracking store
 mlflow.db
+
+# Reranker training data (derived from the knowledge base) and Kaggle bundles
+data/finetuning/

@@ -229,8 +229,13 @@ class AblationRunner:
                         }
                     )
                     continue
-                ids = [el.element_id for el in retrieved]
-                relevant = {triplet.positive_element_id}
+                # Grouped datasets name elements DOCUMENT/ELEMENT (ids repeat across documents).
+                qualified = "/" in triplet.positive_element_id
+                ids = [
+                    f"{el.document_id}/{el.element_id}" if qualified else el.element_id
+                    for el in retrieved
+                ]
+                relevant = {triplet.positive_element_id, *triplet.also_relevant}
                 rank = first_relevant_rank(ids, relevant)
                 ranks.append(rank)
                 ndcgs.append(ndcg_at_k(ids, relevant, 5))

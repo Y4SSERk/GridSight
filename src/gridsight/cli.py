@@ -10,6 +10,10 @@
     uv run gridsight ingest-kb [--only <DOCUMENT_ID> ...] [--reprocess]  # the KB manifest
     uv run gridsight evaluate [--dataset path.json] [--retrieval-only] [--mlflow]
     uv run gridsight finetune-reranker --document-id <DOCUMENT_ID> [--epochs 2] [--mlflow]
+    uv run gridsight build-rerank-dataset --out data/finetuning/rerank_v1 [--max-passages 50]
+    uv run gridsight kaggle-bundle --data data/finetuning/rerank_v1    # LoRA training on Kaggle
+    uv run gridsight train-reranker-lora --data data/finetuning/rerank_v1 [--limit-groups 100]
+    uv run gridsight import-reranker-adapter --adapter run.zip --data data/finetuning/rerank_v1
     uv run gridsight db-app-role                      # least-privilege role POSTGRES_APP_USER
     uv run gridsight purge                            # retention policy (schedule nightly)
     uv run gridsight mcp                              # MCP server over stdio
@@ -25,6 +29,10 @@ import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from gridsight.experiment.lora_trainer import TrainConfig
 
 
 def _cmd_set_password(args: argparse.Namespace) -> int:
@@ -255,6 +263,129 @@ def _cmd_finetune_reranker(args: argparse.Namespace) -> int:
     return 0
 
 
+def _train_config(args: argparse.Namespace) -> TrainConfig:
+    from gridsight.config import get_settings
+    from gridsight.experiment.lora_trainer import TrainConfig
+
+    cfg = get_settings()
+    return TrainConfig(
+        base_model=cfg.reranker_model,
+        revision=cfg.reranker_revision or None,
+        epochs=args.epochs,
+        lora_r=args.lora_r,
+        lora_alpha=2 * args.lora_r,
+        max_negatives=args.negatives,
+        max_length=args.max_length,
+        limit_groups=getattr(args, "limit_groups", None),
+    )
+
+
+def _cmd_build_rerank_dataset(args: argparse.Namespace) -> int:
+    import logging
+
+    from gridsight.config import get_settings
+    from gridsight.evaluation.harness import DEFAULT_GROUPS
+    from gridsight.experiment.rerank_dataset import (
+        BuildConfig,
+        RerankDatasetBuilder,
+        holdout_questions,
+        write_dataset,
+    )
+    from gridsight.ingestion.embedder import get_embedding_service
+    from gridsight.orchestration.model_client import get_model_client
+    from gridsight.retrieval.reranker import SentenceTransformerRerankerService
+    from gridsight.retrieval.service import RetrievalService
+    from gridsight.storage.postgres import PostgresStorageAdapter
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    cfg = get_settings()
+    deferred = args.llm == "deferred"
+    llm_cfg = cfg.model_copy(update={"llm_chain": args.llm}) if args.llm and not deferred else cfg
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    postgres = PostgresStorageAdapter(cfg)
+    scorer = SentenceTransformerRerankerService(
+        cfg.reranker_model, max_length=cfg.reranker_max_length, revision=cfg.reranker_revision
+    )
+    builder = RerankDatasetBuilder(
+        postgres=postgres,
+        retrieval=RetrievalService(settings=cfg, postgres=postgres, reranker=scorer),
+        llm=None if deferred else get_model_client(llm_cfg),
+        embedder=get_embedding_service(cfg),
+        scorer=scorer,
+        config=BuildConfig(
+            questions_per_passage=args.questions_per_passage,
+            negatives_per_group=args.negatives,
+            max_passages=args.max_passages or None,
+            ood_fraction=args.ood_fraction,
+            seed=args.seed,
+            access_groups=list(DEFAULT_GROUPS),
+        ),
+        cache_path=out / "llm_cache.jsonl",
+        holdout_questions=holdout_questions(
+            [
+                Path("data/evaluation/gridsight_eval_v1.json"),
+                Path("data/evaluation/relevance_floor_probes.json"),
+            ]
+        ),
+        scorer_name=f"{cfg.reranker_model}@{cfg.reranker_revision}",
+        llm_name=args.llm_name or ("deferred" if deferred else llm_cfg.llm_chain),
+    )
+    built = builder.build(args.documents or None)
+    pending_file = out / "pending_prompts.jsonl"
+    if built.pending:
+        pending_file.write_bytes(
+            "".join(json.dumps(p, ensure_ascii=False) + "\n" for p in built.pending).encode()
+        )
+        print(
+            f"{len(built.pending)} prompts need an answer: {pending_file}. Append "
+            f'{{"key": ..., "reply": ...}} lines to {out / "llm_cache.jsonl"}, then run the '
+            "same command again."
+        )
+        return 0
+    pending_file.unlink(missing_ok=True)
+    card = write_dataset(built, out)
+    print(json.dumps({k: card[k] for k in ("groups", "splits", "stats", "sha256")}, indent=2))
+    print(f"Review {out / 'audit_sample.csv'} before training (target: >90% correct labels).")
+    return 0
+
+
+def _cmd_kaggle_bundle(args: argparse.Namespace) -> int:
+    from gridsight.experiment.kaggle_bundle import build_bundle
+
+    cfg = _train_config(args)
+    summary = build_bundle(Path(args.data), Path(args.out), cfg)
+    print(json.dumps(summary, indent=2))
+    print(
+        f"Upload the folder {args.out} as a private Kaggle Dataset, add it to a notebook made "
+        f"from {args.out}/gridsight_reranker_lora.ipynb, then Save & Run All on a GPU."
+    )
+    return 0
+
+
+def _cmd_train_reranker_lora(args: argparse.Namespace) -> int:
+    from gridsight.experiment.lora_trainer import train
+
+    cfg = _train_config(args)
+    report = train(Path(args.data), Path(args.out), cfg)
+    keys = ("best_epoch", "adapter_saved", "seconds_per_step", "projected_full_run_minutes")
+    print(json.dumps({k: report[k] for k in keys}, indent=2))
+    return 0
+
+
+def _cmd_import_reranker_adapter(args: argparse.Namespace) -> int:
+    from gridsight.experiment.adapter_import import run_adapter_promotion
+
+    reference = None
+    if args.reference_dataset != "none":
+        from gridsight.evaluation.harness import load_dataset
+
+        reference = load_dataset(args.reference_dataset)
+    report = run_adapter_promotion(Path(args.adapter), Path(args.data), reference_dataset=reference)
+    print(json.dumps({k: report[k] for k in ("promoted", "decision")}, indent=2))
+    return 0
+
+
 def _cmd_purge(_: argparse.Namespace) -> int:
     from gridsight.maintenance import purge
 
@@ -374,6 +505,54 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--mlflow", action="store_true", help="Log the run to MLflow")
     p.set_defaults(func=_cmd_finetune_reranker)
+
+    p = sub.add_parser(
+        "build-rerank-dataset",
+        help="Build grouped reranker training data (LLM questions, mined hard negatives)",
+    )
+    p.add_argument("--out", required=True, help="Output folder (dataset.jsonl, card, audit)")
+    p.add_argument("--documents", nargs="*", help="Document ids (default: every active one)")
+    p.add_argument("--max-passages", type=int, default=0, help="0 = every eligible passage")
+    p.add_argument("--questions-per-passage", type=int, default=3)
+    p.add_argument("--negatives", type=int, default=7, help="Negatives per question")
+    p.add_argument("--ood-fraction", type=float, default=0.1, help="Out-of-domain share")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--llm",
+        default="groq",
+        help="Providers for question writing (LLM_CHAIN syntax); '' uses LLM_CHAIN; "
+        "'deferred' calls no API and writes the prompts to answer",
+    )
+    p.add_argument("--llm-name", default="", help="Who answered the prompts (dataset card)")
+    p.set_defaults(func=_cmd_build_rerank_dataset)
+
+    for name, func, helptext in (
+        ("kaggle-bundle", _cmd_kaggle_bundle, "Write a Kaggle Dataset folder for LoRA training"),
+        ("train-reranker-lora", _cmd_train_reranker_lora, "Train the LoRA adapter here"),
+    ):
+        p = sub.add_parser(name, help=helptext)
+        p.add_argument("--data", required=True, help="Folder holding dataset.jsonl")
+        p.add_argument("--out", required=True)
+        p.add_argument("--epochs", type=int, default=2)
+        p.add_argument("--lora-r", type=int, default=16)
+        p.add_argument("--negatives", type=int, default=7, help="Negatives per training group")
+        p.add_argument("--max-length", type=int, default=256, help="Tokens per pair")
+        if name == "train-reranker-lora":
+            p.add_argument("--limit-groups", type=int, help="Pilot: train on N groups only")
+        p.set_defaults(func=func)
+
+    p = sub.add_parser(
+        "import-reranker-adapter",
+        help="Merge a LoRA adapter, gate it on the live retrieval, promote only if better",
+    )
+    p.add_argument("--adapter", required=True, help="The Kaggle output zip, or its run folder")
+    p.add_argument("--data", required=True, help="The dataset folder it was trained on")
+    p.add_argument(
+        "--reference-dataset",
+        default="data/evaluation/gridsight_eval_v1.json",
+        help="Human-written questions it must not regress on, or 'none'",
+    )
+    p.set_defaults(func=_cmd_import_reranker_adapter)
 
     p = sub.add_parser("purge", help="Apply the retention policy (run periodically)")
     p.set_defaults(func=_cmd_purge)

@@ -33,6 +33,8 @@ class Triplet:
     positive_page: int
     negative_page: int
     generation_method: str
+    # Other elements that also answer the query (grouped datasets with several positives).
+    also_relevant: tuple[str, ...] = ()
 
 
 @dataclass
