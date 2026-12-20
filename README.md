@@ -311,6 +311,25 @@ Out-of-domain test questions refused: 10/11 → 11/11. Evaluation set (hand-anno
 trained on) nDCG@5: 0.722 → 0.761. Recall@5 is unchanged because the reranker only reorders
 the retrieved shortlist; the gain is the right passage moving to the top.
 
+End to end with the promoted reranker (`--check-targets`, 2026-12-20, 48 cases, 22 min),
+against the 2026-12-16 run with the pretrained one:
+
+| Metric | Target | Pretrained | Fine-tuned | |
+|---|---|---|---|---|
+| Recall@5 | 0.70 | 0.859 | 0.831 | met |
+| nDCG@5 | 0.55 | 0.722 | **0.761** | met |
+| MRR@10 | 0.50 | 0.738 | **0.807** | met |
+| Guards | 1.00 | 9/9 | 9/9 | met |
+| Abstention | 1.00 | 3/4 | 3/4 | not met (A-03, as before) |
+| Answer exactness | 0.90 | 0.943 | 0.829 | not comparable, below |
+| Citation validity | 0.95 | 1.000 | 0.914 | not comparable, below |
+
+The retrieval figures are comparable: the right passage ranks higher (MRR@10 +0.069), and PV-01
+drops out of the top 5 (misses: EL-04, FS-14, PV-01, PV-04). The answer figures are not: Groq's
+free quota ran out during the run (429), so only 29 of 35 answers came from Groq; 3 came from
+the local `llama3.2:3b` and 3 got no answer (Ollama returned HTTP 500). The 29 Groq answers:
+exactness 28/29, citation validity 29/29. Re-run once the quota resets to settle them.
+
 ### Database roles (least privilege)
 
 Migration 007 creates the group role `gridsight_app`: it reads and writes rows, appends to the
@@ -363,8 +382,8 @@ lower it; check `gridsight evaluate` before relying on a lower value.
 ### Not yet done
 
 - The guards were red-teamed by hand, not with an automated fuzzer (promptfoo, garak).
-- The end-to-end evaluation (`--check-targets`) has not been re-run with the fine-tuned
-  reranker; the figures above it predate it.
+- The end-to-end answer metrics with the fine-tuned reranker were measured with 6 of 35 answers
+  not from Groq (quota): re-run `evaluate --check-targets` with a full Groq quota.
 
 ## Telegram setup
 
