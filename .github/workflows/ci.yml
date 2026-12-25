@@ -109,6 +109,10 @@ jobs:
         # imported by langsmith (tracing, not enabled) and langgraph-sdk (remote client, unused);
         # 0 calls measured while the API, workflow and citation tests ran (2026-12-13). Remove these
         # four once a fixed orjson is out (Dependabot opens the update).
+        #
+        # CVE-2026-145808 (transformers < 5.25): only its `transformers serve` command, which
+        # GridSight never runs. CVE-2026-137940 (pillow 13.0.0, no fix yet): only ImageMath
+        # division, which GridSight never uses; remove it once a fixed pillow is out.
         run: |
           uv export --frozen --no-hashes --all-extras --no-emit-project -o requirements.txt
           sed -i 's/+cpu//' requirements.txt
@@ -123,4 +127,6 @@ jobs:
             --ignore-vuln PYSEC-2026-4403 \
             --ignore-vuln PYSEC-2026-4404 \
             --ignore-vuln PYSEC-2026-4405 \
-            --ignore-vuln PYSEC-2026-4406
+            --ignore-vuln PYSEC-2026-4406 \
+            --ignore-vuln CVE-2026-145808 \
+            --ignore-vuln CVE-2026-137940

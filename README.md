@@ -39,7 +39,17 @@ uv run gridsight ingest-kb --reprocess                       # after an extracto
 
 An active revision is never modified. `--reprocess` extracts an unchanged file again as a new
 revision labelled `<revision>+<UTC timestamp>` (written back to the manifest), which replaces the
-active one once validated.
+active one once validated. Only passages and images that changed are encoded again: vectors of
+identical content are copied from the active revision.
+
+Photo search only considers captioned figures: `FIG-01 : ...` labels, published captions
+(`Figure 2-1: ...`), and the photo rows of the failure fact sheets (`Examples 10-12`, each photo
+with the caption under it). Uncaptioned images (logos, rating icons) are stored but never matched.
+The three closest figures lead the evidence and are offered as possibilities to compare with the
+photo, not as a diagnosis. Measured on 206 fact-sheet photos (25 defects), each searched with
+itself hidden: the closest figure shows the same defect 34% of the time, one of the three 59%.
+Similarity does not tell a wrong match from a right one (unrelated pictures score as high as some
+real defects), so there is no cut-off: any photo gets three figures.
 
 A single PDF can still be ingested by hand with `uv run gridsight ingest <file> --document-id ...`.
 
@@ -109,7 +119,7 @@ GROQ_API_KEY=...            # https://console.groq.com/keys
 - The answer instructions were tuned on llama3.2:3b: run `uv run gridsight evaluate` with the
   new chain before relying on it.
 
-### Tracing with LangSmith (optional)
+### Tracing with LangSmith (optional): what happened in one question
 
 Each question can be traced to [LangSmith](https://smith.langchain.com): the LangGraph run
 (`gridsight_question`) with one child run per node (guard, router, retrieve, generate,
@@ -117,9 +127,24 @@ verify, ...) and the model call as an LLM run (`model_generate`) holding the ful
 
 ```
 LANGSMITH_TRACING=true
-LANGSMITH_API_KEY=...       # https://smith.langchain.com/settings
+LANGSMITH_API_KEY=...       # LangSmith > Settings > API Keys
 LANGSMITH_PROJECT=gridsight
+LANGSMITH_ENDPOINT=...      # API address of your account's region, see .env.example
 ```
+
+`uv run gridsight check-langsmith` sends a test trace and reads it back. A valid key answers 403
+on the servers of the other regions (US, EU, APAC, AWS): the address of your LangSmith page in
+the browser tells the region. Recreate the API after a change of `.env`:
+`docker compose --env-file .env -f docker/docker-compose.yml --profile app up -d api`.
+
+Where to look, in LangSmith > Tracing > `gridsight`:
+
+| Question | Where |
+|---|---|
+| Why is this answer wrong or slow? | open the trace: one line per step, with its duration |
+| Which passages did the model get? | `retrieve` step > Output, or the prompt in `model_generate` |
+| Which questions failed? | the list, filtered on Status = Error |
+| How is it going over time? | Monitoring > `gridsight`: number of traces, latency, error rate |
 
 - Tracing is off by default. When it is on, the question, the evidence excerpts, the
   maintenance history in the prompt and the answer leave this machine, whatever `LLM_CHAIN` is.
@@ -129,6 +154,31 @@ LANGSMITH_PROJECT=gridsight
 - Tracing is scoped to each question with GridSight's own client. With tracing off, a
   `LANGSMITH_TRACING` variable set elsewhere in the process cannot turn LangSmith's default
   client, which redacts nothing, back on.
+
+### MLflow (optional): is the assistant getting better?
+
+MLflow keeps the scores of every evaluation and training run, to compare them. It runs here, in
+Docker, without an account; its runs are kept in PostgreSQL and MinIO while it is stopped.
+
+```
+docker compose --env-file .env -f docker/docker-compose.yml --profile experiment up -d mlflow
+```
+
+Then open http://127.0.0.1:5000. What feeds it:
+
+```
+# Evaluation in Docker. It loads the same models as the API: on a 16 GB machine, stop the API
+# first (docker stop gridsight-api) and start it again after.
+docker compose --env-file .env -f docker/docker-compose.yml --profile experiment run --rm evaluate
+uv run gridsight log-reranker-report         # curves of the reranker trained on Kaggle
+```
+
+| Question | Where |
+|---|---|
+| What are the current scores? | experiment `gridsight-evaluation` > last run > Metrics |
+| Did a change help? | tick two runs > Compare (the models used are the Parameters) |
+| Which questions fail, and why? | run > Artifacts > `cases.json`, one row per question |
+| Did the fine-tuning help? | `gridsight-reranker-finetuning` > Metrics, `test_*_ndcg_at_5` |
 
 ### Telegram
 
@@ -205,9 +255,8 @@ defect's name, short paragraphs their sub-heading) and adding the relevance floo
 | Before | 0.712 | 0.674 | 0.731 | 6/6 | 3/4 |
 | After | 0.735 | 0.709 | 0.773 | 10/10 | 3/4 |
 
-The fact sheets and the field guide were re-extracted (`ingest-kb --reprocess`); the two
-other IEA reports keep their earlier extraction, which lacks the sub-heading prefix on short
-paragraphs (63 of 544 in the EL report).
+In that run the two larger IEA reports still had their earlier extraction, without the
+sub-heading prefix on short paragraphs or searchable figures.
 
 Error analysis: 6 of 34 questions miss their passage in the top 5. Three are on the PVPA field
 guide, whose one-line checklist items the reranker scores low even with their heading
@@ -324,6 +373,10 @@ against the 2026-12-16 run with the pretrained one:
 | Answer exactness | 0.90 | 0.943 | 0.829 | not comparable, below |
 | Citation validity | 0.95 | 1.000 | 0.914 | not comparable, below |
 
+Re-measured on 2026-12-25 (`--retrieval-only --check-targets`) after re-extracting all three IEA
+documents, so that inspection photos match their captioned figures: Recall@5 0.816, nDCG@5
+0.754, MRR@10 0.807, guards 9/9, abstention 3/4 (A-03). No annotated element id changed.
+
 The retrieval figures are comparable: the right passage ranks higher (MRR@10 +0.069), and PV-01
 drops out of the top 5 (misses: EL-04, FS-14, PV-01, PV-04). The answer figures are not: Groq's
 free quota ran out during the run (429), so only 29 of 35 answers came from Groq; 3 came from
@@ -384,6 +437,42 @@ lower it; check `gridsight evaluate` before relying on a lower value.
 - The guards were red-teamed by hand, not with an automated fuzzer (promptfoo, garak).
 - The end-to-end answer metrics with the fine-tuned reranker were measured with 6 of 35 answers
   not from Groq (quota): re-run `evaluate --check-targets` with a full Groq quota.
+
+## Deployment
+
+GitHub builds the image, deploys the whole stack from it on a clean machine, asks it questions
+there (locally and through a public link), and publishes it only if every check passes
+(`.github/workflows/publish.yml`): `ghcr.io/y4sserk/gridsight:latest` from `main`, `:edge` from
+the working branch, `:vX` from a tag.
+
+The models need about 4.8 GB of RAM: plan a machine with 8 GB or more and 20 GB of disk. GitHub
+Pages and Streamlit Community Cloud cannot run it (no containers; too little memory).
+
+**On a server** (Linux with Docker, ports 80 and 443 open, a DNS name pointing to it):
+
+```
+git clone https://github.com/Y4SSERk/GridSight.git && cd GridSight
+python3 docker/make_env.py                       # .env with fresh random secrets
+# in .env: GRIDSIGHT_IMAGE=ghcr.io/y4sserk/gridsight:latest
+#          PROXY_BIND_ADDRESS=0.0.0.0, GRIDSIGHT_SITE_ADDRESS=your.domain, GROQ_API_KEY, LLM_CHAIN
+docker compose --env-file .env -f docker/docker-compose.yml --profile app up -d --no-build
+```
+
+Then create the accounts and ingest the PDFs (Quick start). The certificate is automatic.
+
+**From this machine, for a demo**: a temporary public address, without an account:
+
+```
+docker compose --env-file .env -f docker/docker-compose.yml --profile app --profile share up -d share
+docker logs gridsight-share                      # the https://....trycloudflare.com address
+docker rm -f gridsight-share                     # closes it
+```
+
+Anyone with the address reaches the sign-in page while it is open, and it changes at each start:
+use strong passwords, and close it after the demo.
+
+`python docker/check_deployment.py <https address> --user ... --question ... --expect ...` runs
+the same checks as GitHub on any deployment.
 
 ## Telegram setup
 

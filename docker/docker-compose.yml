@@ -115,7 +115,7 @@ services:
 
   # ---------------------------------------------------------------------------
   # MLflow Tracking Server — backed by dedicated PostgreSQL DB + S3 Artifacts
-  # Opt-in (~1.5 GB RAM), only needed to log or browse experiments (`--mlflow`):
+  # Opt-in (~0.4 GB RAM), only needed to log or browse experiments (`--mlflow`):
   #   docker compose --profile experiment up -d mlflow     (stop it again: docker compose stop mlflow)
   # Its runs are kept in PostgreSQL (mlflow_db) and MinIO while it is stopped.
   # ---------------------------------------------------------------------------
@@ -146,6 +146,12 @@ services:
       MLFLOW_S3_ENDPOINT_URL: "http://minio:9000"
       AWS_DEFAULT_REGION: "us-east-1"
       MLFLOW_ARTIFACTS_BUCKET: mlflow-artifacts
+      # MLflow answers only these Host headers (DNS-rebinding protection). Its default list
+      # lacks the service name, so every request from another container got a 403.
+      MLFLOW_SERVER_ALLOWED_HOSTS: "localhost:*,127.0.0.1:*,mlflow:5000"
+      # GridSight runs no LLM-judge job on the server: without the 8 job workers it uses
+      # 0.4 GB instead of 1.96 GB (measured, at its 2 GB limit).
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
     volumes:
       - ./init_mlflow.py:/opt/mlflow/init_mlflow.py:ro
     ports:
@@ -170,7 +176,7 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-    image: gridsight-api:latest
+    image: ${GRIDSIGHT_IMAGE:-gridsight-api:latest}
     container_name: gridsight-api
     restart: unless-stopped
     <<: *no-new-privileges
@@ -200,6 +206,11 @@ services:
       MLFLOW_TRACKING_URI: http://mlflow:5000
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434}
       HF_HOME: /home/gridsight/.cache/huggingface
+      # Give freed memory back to the system instead of keeping it in per-thread pools
+      # (measured: ~490 MB less after a voice question, no slowdown).
+      MALLOC_ARENA_MAX: "2"
+      MALLOC_TRIM_THRESHOLD_: "131072"
+      MALLOC_MMAP_THRESHOLD_: "131072"
     volumes:
       # Model weights (~8 GB) are downloaded once and kept across container rebuilds.
       # Model weights: the hfcache volume by default; HF_CACHE_DIR in .env shares a host folder
@@ -213,6 +224,9 @@ services:
       # Plain HTTP, for this machine only (the web UI, CLI tools). Other machines go through
       # the TLS proxy; do not set API_BIND_ADDRESS=0.0.0.0, which would bypass it.
       - "${API_BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    # Docker Desktop defines this name itself; a Linux server does not (Ollama on the host).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     # No swap beyond the limit: a container swapping inside the WSL VM starves the Docker
     # engine itself (measured: the engine stopped answering); without swap an overrun only
     # restarts the API.
@@ -221,10 +235,65 @@ services:
       resources:
         limits:
           # BGE-M3 + Jina CLIP v2 + BGE reranker + Whisper on CPU (Ollama runs outside the
-          # container): ~5 GiB steady, 5.5 GiB peak while Jina CLIP loads (measured).
+          # container): 4.6 GiB steady, 5.4 GiB peak while Jina CLIP loads (measured). Leave
+          # room above that: the text model and the reranker are read through the file cache.
           # Below the WSL VM's 8 GB so that an overrun restarts the API, not Docker itself.
           memory: ${API_MEMORY_LIMIT:-6G}
           pids: 512
+
+  # ---------------------------------------------------------------------------
+  # Evaluation (one-off), its scores logged to MLflow (start `mlflow` first, README "MLflow"):
+  #   docker compose --profile experiment run --rm evaluate                   (no LLM call)
+  #   docker compose --profile experiment run --rm evaluate --check-targets   (+ LLM answers)
+  # Loads the same models as the API: stop the API meanwhile on a machine with 16 GB.
+  # MLflow's client is not in the image (experiment extra): installed into /tmp for this run.
+  # ---------------------------------------------------------------------------
+  evaluate:
+    profiles: ["experiment"]
+    image: ${GRIDSIGHT_IMAGE:-gridsight-api:latest}
+    <<: *no-new-privileges
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    env_file: ../.env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+      MINIO_ENDPOINT: minio:9000
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434}
+      HF_HOME: /home/gridsight/.cache/huggingface
+      MALLOC_ARENA_MAX: "2"
+    volumes:
+      - ${HF_CACHE_DIR:-hfcache}:/home/gridsight/.cache/huggingface
+      - ../models:/app/models:ro
+      - ../data/evaluation:/app/data/evaluation:ro
+    # Version as in uv.lock. /tmp/extra goes last on the path: the image's own packages win.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        /usr/local/bin/python -m pip install --quiet --no-cache-dir
+        --disable-pip-version-check --target /tmp/extra mlflow-skinny==3.18.0
+        && exec python -c "import sys; sys.path.append('/tmp/extra');
+        from gridsight.cli import main; sys.exit(main(['evaluate', '--mlflow', *sys.argv[1:]]))" "$$@"
+      - evaluate
+    command: ["--retrieval-only"]
+    memswap_limit: ${API_MEMORY_LIMIT:-6G}
+    deploy:
+      resources:
+        limits:
+          memory: ${API_MEMORY_LIMIT:-6G}
 
   # ---------------------------------------------------------------------------
   # Reranker adapter import (one-off: docker compose --profile finetune run --rm reranker-import)
@@ -234,7 +303,7 @@ services:
   # ---------------------------------------------------------------------------
   reranker-import:
     profiles: ["finetune"]
-    image: gridsight-api:latest
+    image: ${GRIDSIGHT_IMAGE:-gridsight-api:latest}
     <<: *no-new-privileges
     cap_drop: [ALL]
     read_only: true
@@ -288,7 +357,7 @@ services:
   # ---------------------------------------------------------------------------
   ui:
     profiles: ["app"]
-    image: gridsight-api:latest
+    image: ${GRIDSIGHT_IMAGE:-gridsight-api:latest}
     container_name: gridsight-ui
     restart: unless-stopped
     <<: *no-new-privileges
@@ -321,7 +390,7 @@ services:
   # ---------------------------------------------------------------------------
   purge:
     profiles: ["app"]
-    image: gridsight-api:latest
+    image: ${GRIDSIGHT_IMAGE:-gridsight-api:latest}
     container_name: gridsight-purge
     restart: unless-stopped
     <<: *no-new-privileges
@@ -350,7 +419,7 @@ services:
 
   # ---------------------------------------------------------------------------
   # TLS reverse proxy (opt-in with the API). With the default site address `localhost`, Caddy
-  # issues a certificate from its own local CA (trust it once, see README); with a public DNS
+  # issues a one-year certificate from its own local CA (accept it in the browser); with a DNS
   # name it obtains a Let's Encrypt certificate (ports 80/443 must then be reachable).
   # ---------------------------------------------------------------------------
   proxy:
@@ -371,6 +440,8 @@ services:
       - /tmp:size=16m
     environment:
       GRIDSIGHT_SITE_ADDRESS: ${GRIDSIGHT_SITE_ADDRESS:-localhost}
+      # `internal`, or `internal_or_acme` when a site address is set (see the Caddyfile).
+      GRIDSIGHT_TLS: internal${GRIDSIGHT_SITE_ADDRESS:+_or_acme}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddydata:/data
@@ -382,6 +453,31 @@ services:
       default:
         # Must lie inside GRIDSIGHT_SUBNET; the API trusts forwarded headers from this address.
         ipv4_address: ${GRIDSIGHT_PROXY_IP:-172.30.57.250}
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  # ---------------------------------------------------------------------------
+  # Public link (opt-in, never started by `--profile app`): a Cloudflare quick tunnel gives this
+  # machine a temporary https://<random>.trycloudflare.com address, without an account or an
+  # open port. ANYONE with the link reaches the sign-in page while it runs:
+  #   docker compose --profile app --profile share up -d share       (docker logs gridsight-share)
+  #   docker compose --profile share rm -sf share                    (link gone)
+  # ---------------------------------------------------------------------------
+  share:
+    profiles: ["share"]
+    image: cloudflare/cloudflared:2026.12.2
+    container_name: gridsight-share
+    # Not restarted by itself: a public link must not come back unnoticed after a reboot.
+    restart: "no"
+    <<: *no-new-privileges
+    cap_drop: [ALL]
+    read_only: true
+    depends_on:
+      proxy:
+        condition: service_started
+    command: ["tunnel", "--no-autoupdate", "--url", "http://proxy:8080"]
     deploy:
       resources:
         limits:
