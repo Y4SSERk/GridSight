@@ -556,6 +556,21 @@ def test_ui_api_client_maps_http_failures_to_api_errors() -> None:
     assert err.value.status == 0 and "unreachable" in err.value.detail
 
 
+def test_ui_api_client_forwards_the_visitor_address_at_login_only() -> None:
+    import httpx
+
+    from gridsight.ui.api_client import ApiClient
+
+    client = ApiClient("http://api.test")
+    http = MagicMock()
+    http.request.return_value = httpx.Response(200, json={"token": "tok"})
+    with patch("gridsight.ui.api_client._http", return_value=http):
+        client.login("tech-01", "a-password", "203.0.113.9")
+        assert http.request.call_args.kwargs["headers"] == {"X-Forwarded-For": "203.0.113.9"}
+        client.logout()
+    assert http.request.call_args.kwargs["headers"] == {"Authorization": "Bearer tok"}
+
+
 def test_ui_api_client_reuses_one_http_client() -> None:
     """Building an httpx client costs ~0.7 s on Windows: every API call must share one."""
     import httpx

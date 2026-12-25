@@ -8,10 +8,10 @@ name: gridsight
 # - Every container runs with no-new-privileges; the GridSight containers also drop every
 #   Linux capability and run on a read-only root filesystem.
 
-# The compose network has a fixed subnet so that the TLS proxy has a fixed address: the API
-# trusts X-Forwarded-For from that address only (FORWARDED_ALLOW_IPS, which follows
-# GRIDSIGHT_PROXY_IP unless set). If GRIDSIGHT_SUBNET clashes with a local network, change it
-# AND set GRIDSIGHT_PROXY_IP to an address inside it: compose cannot derive one from the other,
+# The compose network has a fixed subnet so that the TLS proxy and the web UI have fixed
+# addresses: the API trusts X-Forwarded-For from those two only (FORWARDED_ALLOW_IPS, which
+# follows GRIDSIGHT_PROXY_IP and GRIDSIGHT_UI_IP unless set). If GRIDSIGHT_SUBNET clashes with a
+# local network, change it AND set both to addresses inside it: compose cannot derive one from the other,
 # and with only the subnet changed the proxy fails to start ("no configured subnet contains
 # the IP address"). An existing gridsight_default network must be recreated once:
 # `docker compose down` (volumes are kept).
@@ -200,9 +200,10 @@ services:
       QDRANT_HOST: qdrant
       QDRANT_PORT: "6333"
       MINIO_ENDPOINT: minio:9000
-      # The TLS proxy's fixed address (service `proxy`): only it is trusted for
-      # X-Forwarded-For / X-Forwarded-Proto, so nobody else can spoof the client IP.
-      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-${GRIDSIGHT_PROXY_IP:-172.30.57.250}}
+      # The fixed addresses of the TLS proxy and the web UI (which passes on the visitor's
+      # address at sign-in): only they are trusted for X-Forwarded-For / X-Forwarded-Proto, so
+      # nobody else can spoof the client IP.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-${GRIDSIGHT_PROXY_IP:-172.30.57.250},${GRIDSIGHT_UI_IP:-172.30.57.251}}
       MLFLOW_TRACKING_URI: http://mlflow:5000
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434}
       HF_HOME: /home/gridsight/.cache/huggingface
@@ -364,6 +365,11 @@ services:
     environment:
       GRIDSIGHT_API_URL: http://api:8000
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # Only the proxy reaches this container from outside: its X-Forwarded-For can be believed.
+      GRIDSIGHT_UI_BEHIND_PROXY: "true"
+    networks:
+      default:
+        ipv4_address: ${GRIDSIGHT_UI_IP:-172.30.57.251}   # inside GRIDSIGHT_SUBNET
     command: ["streamlit", "run", "src/gridsight/ui/app.py", "--server.address", "0.0.0.0", "--server.port", "8501"]
     healthcheck:
       test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)" ]

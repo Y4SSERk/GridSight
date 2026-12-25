@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 from io import BytesIO
+from ipaddress import ip_address
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -99,6 +100,18 @@ def api() -> ApiClient:
     return client.ApiClient(
         get_ui_settings().gridsight_api_url, token=st.session_state.get("session_token")
     )
+
+
+def visitor_ip() -> str | None:
+    """The visitor's address as reported by the TLS proxy; None without a trusted proxy."""
+    if not get_ui_settings().gridsight_ui_behind_proxy:
+        return None
+    # The last entry is the one our own proxy wrote; anything before it came from the client.
+    address = (st.context.headers.get("X-Forwarded-For") or "").rpartition(",")[2].strip()
+    try:
+        return str(ip_address(address))
+    except ValueError:
+        return None
 
 
 def principal() -> Principal | None:

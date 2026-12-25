@@ -28,6 +28,9 @@ class UiSettings(BaseSettings):
 
     gridsight_api_url: str = "http://127.0.0.1:8000"
     mlflow_tracking_uri: str = "http://127.0.0.1:5000"
+    # Set only where the UI is reachable through the TLS proxy alone (docker compose): elsewhere
+    # a visitor could forge X-Forwarded-For and escape the login lockout.
+    gridsight_ui_behind_proxy: bool = False
 
 
 class ApiError(Exception):
@@ -69,8 +72,11 @@ class ApiClient:
 
     # ------------------------------------------------------------------ plumbing
 
-    def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.token}"} if self.token else {}
+    def _headers(self, client_ip: str | None = None) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        if client_ip:
+            headers["X-Forwarded-For"] = client_ip
+        return headers
 
     @staticmethod
     def _detail(resp: httpx.Response) -> str:
@@ -81,13 +87,18 @@ class ApiClient:
         return str(detail)
 
     def _request(
-        self, method: str, path: str, timeout: httpx.Timeout | None = None, **kwargs: Any
+        self,
+        method: str,
+        path: str,
+        timeout: httpx.Timeout | None = None,
+        client_ip: str | None = None,
+        **kwargs: Any,
     ) -> httpx.Response:
         try:
             resp = _http().request(
                 method,
                 f"{self.base_url}{path}",
-                headers=self._headers(),
+                headers=self._headers(client_ip),
                 timeout=timeout or self.timeout,
                 **kwargs,
             )
@@ -99,10 +110,17 @@ class ApiClient:
 
     # ------------------------------------------------------------------ session
 
-    def login(self, username: str, password: str) -> str:
-        """Open a session; returns its token (also kept by this client)."""
+    def login(self, username: str, password: str, client_ip: str | None = None) -> str:
+        """Open a session; returns its token (also kept by this client).
+
+        `client_ip` is the visitor's address: without it every visitor of the UI shares the
+        UI's own, and one person's failed attempts would lock the account for all of them.
+        """
         body = self._request(
-            "POST", "/auth/login", json={"username": username, "password": password}
+            "POST",
+            "/auth/login",
+            client_ip=client_ip,
+            json={"username": username, "password": password},
         ).json()
         self.token = str(body["token"])
         return self.token

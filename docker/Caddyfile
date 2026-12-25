@@ -29,7 +29,7 @@
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 }
 
-# The site itself; its argument is an optional snippet setting the headers sent to the API.
+# The site itself; its argument is an optional snippet setting the forwarded headers.
 (gridsight) {
 	# 3 photos of 8 MB at most per question (api/app.py), plus the form fields.
 	request_body {
@@ -37,7 +37,8 @@
 	}
 
 	# Caddy replaces any X-Forwarded-For sent by the client with the real client address
-	# (no trusted_proxies here), so the API's login lockout and audit log see the true IP.
+	# (no trusted_proxies here), so the API's login lockout and audit log see the true IP. The
+	# web UI gets it too, and passes it on when somebody signs in there.
 	handle_path /api/* {
 		reverse_proxy api:8000 {
 			# Answers are streamed (NDJSON): forward each line as soon as it is written.
@@ -48,7 +49,9 @@
 
 	# Streamlit (its websocket is proxied as is).
 	handle {
-		reverse_proxy ui:8501
+		reverse_proxy ui:8501 {
+			import {args[0]}
+		}
 	}
 
 	header {

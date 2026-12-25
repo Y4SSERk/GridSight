@@ -135,6 +135,44 @@ def test_login_success_failure_and_lockout() -> None:
         assert not at.exception
 
 
+@pytest.mark.parametrize(
+    ("behind_proxy", "forwarded", "expected"),
+    [
+        (True, "203.0.113.9", "203.0.113.9"),
+        (True, "2001:db8::7", "2001:db8::7"),
+        (True, "198.51.100.1, 203.0.113.9", "203.0.113.9"),  # only the proxy's own entry counts
+        (True, "not-an-address", None),
+        (True, None, None),
+        (False, "203.0.113.9", None),  # no proxy in front: the visitor wrote the header
+    ],
+)
+def test_visitor_address_is_taken_from_the_proxy_only(
+    behind_proxy: bool, forwarded: str | None, expected: str | None
+) -> None:
+    from gridsight.ui import common
+
+    headers = {} if forwarded is None else {"X-Forwarded-For": forwarded}
+    with (
+        patch.object(
+            common,
+            "get_ui_settings",
+            return_value=MagicMock(gridsight_ui_behind_proxy=behind_proxy),
+        ),
+        patch.object(common.st, "context", MagicMock(headers=headers)),
+    ):
+        assert common.visitor_ip() == expected
+
+
+def test_login_passes_the_visitor_address_to_the_api() -> None:
+    with _app() as (at, api), patch("gridsight.ui.common.visitor_ip", return_value="203.0.113.9"):
+        api.login.side_effect = ApiError(401, "Invalid credentials")
+        at.run()
+        at.text_input[0].set_value("tech-01")
+        at.text_input[1].set_value("wrong-password")
+        at.button[0].click().run()
+        api.login.assert_called_once_with("tech-01", "wrong-password", "203.0.113.9")
+
+
 def test_login_explains_an_unreachable_api() -> None:
     with _app() as (at, api):
         api.login.side_effect = ApiError(0, "connection refused")

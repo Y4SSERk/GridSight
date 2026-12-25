@@ -43,7 +43,7 @@ def render_login() -> None:
             submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
         if submitted:
             try:
-                token = c.api().login(username, password)
+                token = c.api().login(username, password, c.visitor_ip())
                 st.session_state["session_token"] = token
                 principal = c.api().me()
             except ApiError as exc:
