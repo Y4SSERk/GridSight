@@ -164,7 +164,8 @@ Docker, without an account; its runs are kept in PostgreSQL and MinIO while it i
 docker compose --env-file .env -f docker/docker-compose.yml --profile experiment up -d mlflow
 ```
 
-Then open http://127.0.0.1:5000. What feeds it:
+Then open http://127.0.0.1:5000, switch from "GenAI" to "Model training" at the top left, and pick
+an experiment to see its runs. What feeds it:
 
 ```
 # Evaluation in Docker. It loads the same models as the API: on a 16 GB machine, stop the API
@@ -454,6 +455,7 @@ Pages and Streamlit Community Cloud cannot run it (no containers; too little mem
 git clone https://github.com/Y4SSERk/GridSight.git && cd GridSight
 python3 docker/make_env.py                       # .env with fresh random secrets
 # in .env: GRIDSIGHT_IMAGE=ghcr.io/y4sserk/gridsight-app:latest
+#          (:edge until the first release from main)
 #          PROXY_BIND_ADDRESS=0.0.0.0, GRIDSIGHT_SITE_ADDRESS=your.domain, GROQ_API_KEY, LLM_CHAIN
 docker compose --env-file .env -f docker/docker-compose.yml --profile app up -d --no-build
 ```
