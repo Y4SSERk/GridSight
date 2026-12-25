@@ -67,7 +67,7 @@ def build_services(settings: Settings | None = None) -> Services:
 
 
 def warm_up_models(svc: Services) -> None:
-    """Load the embedders, the reranker and the Ollama model before the first question.
+    """Load the embedders, the reranker and a local answer model before the first question.
 
     Without this, the first user after a restart waits for several GB of weights to load.
     Runs in a background thread at API startup; a query arriving meanwhile waits on the model
@@ -78,7 +78,7 @@ def warm_up_models(svc: Services) -> None:
     for name, component in (
         ("embedder", retrieval.embedder),
         ("reranker", retrieval.reranker),
-        ("ollama", svc.orchestrator.model_client),
+        ("answer model", svc.orchestrator.model_client),
     ):
         warm = getattr(component, "warm_up", None)
         if warm is None:

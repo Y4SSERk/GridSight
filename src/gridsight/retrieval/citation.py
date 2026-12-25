@@ -277,6 +277,8 @@ def format_untrusted_context(
             f"PAGE: {el.page_number}",
             f"TYPE: {el.element_type.value}",
         ]
+        if el.photo_match:
+            lines.append("PHOTO_MATCH: one of the figures most similar to the user's photo")
         if el.minio_asset_key:
             lines.append(f"ASSET_KEY: {el.minio_asset_key}")
         lines += ["CONTENT:", neutralize_delimiters(el.content_text.strip()), ""]

@@ -329,7 +329,7 @@ def test_fused_candidates_skip_rerank_and_abstention() -> None:
         citation_verifier=MagicMock(),
     )
     scope = RetrievalScope(revision_ids=[REV])
-    with patch.object(RetrievalService, "_fuse", return_value=(fused, [])) as fuse:
+    with patch.object(RetrievalService, "_fuse", return_value=(fused, [], [])) as fuse:
         assert svc.fused_candidates("why is it hot?", ["default"], scope, 15) == fused
     fuse.assert_called_once()
     reranker.rerank.assert_not_called()

@@ -153,6 +153,12 @@ class SentenceTransformerRerankerService:
         return _as_reranked(scored[:top_k])
 
 
+def active_reranker_name(cfg: Settings) -> str:
+    """The promoted fine-tuned checkpoint's path when there is one, else the pretrained name."""
+    finetuned = Path(cfg.finetuned_reranker_path)
+    return str(finetuned) if (finetuned / "config.json").is_file() else cfg.reranker_model
+
+
 def get_reranker_service(settings: Settings | None = None) -> RerankerService:
     """Shared reranker: a promoted fine-tuned checkpoint when there is one, else pretrained.
 
@@ -160,10 +166,10 @@ def get_reranker_service(settings: Settings | None = None) -> RerankerService:
     pretrained model on the held-out test questions) replaces the pretrained reranker.
     """
     cfg = settings or get_settings()
-    finetuned = Path(cfg.finetuned_reranker_path)
-    if (finetuned / "config.json").is_file():
-        logger.info("Using fine-tuned reranker from %s", finetuned)
-        return _shared_reranker(str(finetuned), "", cfg.reranker_max_length)
+    name = active_reranker_name(cfg)
+    if name != cfg.reranker_model:
+        logger.info("Using fine-tuned reranker from %s", name)
+        return _shared_reranker(name, "", cfg.reranker_max_length)
     return _shared_reranker(cfg.reranker_model, cfg.reranker_revision, cfg.reranker_max_length)
 
 

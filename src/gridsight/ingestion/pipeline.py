@@ -8,6 +8,7 @@ draft's vectors, assets and rows are removed; the previously active revision is 
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import time
 import uuid
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from PIL import Image
 from qdrant_client.http import models as qmodels
 
 from gridsight.config import Settings, get_settings
@@ -45,6 +47,17 @@ def _batched_embed(
         out.extend(fn(items[i : i + batch_size]))
         report(stage, len(out), len(items))
     return out
+
+
+def _pixel_digest(image: bytes) -> str:
+    """Identity of what the image encoder sees: the RGB pixels.
+
+    Not the file's hash: the same figure extracted on Windows and in the Linux container is
+    compressed into different PNG bytes.
+    """
+    with Image.open(io.BytesIO(image)) as img:
+        rgb = img.convert("RGB")
+    return hashlib.sha256(f"{rgb.size}".encode() + rgb.tobytes()).hexdigest()
 
 
 class DocumentIngestionPipeline:
@@ -154,15 +167,8 @@ class DocumentIngestionPipeline:
             text_chunks = [c for c in chunks if c.element_type != ElementType.FIGURE]
             visual_chunks = [c for c in chunks if c.element_type == ElementType.FIGURE]
 
-            text_embeddings = _batched_embed(
-                self.embedder.embed_text,
-                [c.content_text for c in text_chunks],
-                stage="embedding text chunks",
-            )
-            visual_embeddings = _batched_embed(
-                self.embedder.embed_image,
-                [c.image_bytes or b"" for c in visual_chunks],
-                stage="embedding figures",
+            text_embeddings, visual_embeddings = self._embed(
+                document_id, text_chunks, visual_chunks
             )
 
             text_points, text_rows = self._build_records(
@@ -201,6 +207,63 @@ class DocumentIngestionPipeline:
             self.postgres.mark_revision_failed(rev_id, {"error": str(e), "failed_at": time.time()})
             self._cleanup_draft(rev_id, document_id, revision)
             raise
+
+    def _embed(
+        self,
+        document_id: str,
+        text_chunks: list[ExtractedChunk],
+        visual_chunks: list[ExtractedChunk],
+    ) -> tuple[list[list[float]], list[list[float]]]:
+        """Vectors of a new revision; content the active revision already holds is not re-encoded.
+
+        A vector depends only on the content and the embedding model, and re-processing a
+        document after an extractor change leaves most of its passages and images identical.
+        """
+        texts = [c.content_text for c in text_chunks]
+        image_bytes = [c.image_bytes or b"" for c in visual_chunks]
+        digests = [_pixel_digest(image) for image in image_bytes]
+        known_texts: dict[str, list[float]] = {}
+        known_images: dict[str, list[float]] = {}
+        active = self.postgres.get_active_revision(document_id)
+        if active:
+            model_id = self.embedder.model_id
+            known_texts = self.qdrant.revision_vectors(
+                self.qdrant.TEXT_COLLECTION, active["id"], model_id, key="content_text"
+            )
+            stored = self.qdrant.revision_vectors(
+                self.qdrant.VISUAL_COLLECTION, active["id"], model_id, key="minio_asset_key"
+            )
+            known_images = {
+                _pixel_digest(self.minio.download_bytes(key)): vector
+                for key, vector in stored.items()
+            }
+
+        new_texts = list(dict.fromkeys(t for t in texts if t not in known_texts))
+        # One entry per distinct image: icons repeated across pages are encoded once.
+        new_images = {
+            digest: image
+            for digest, image in zip(digests, image_bytes, strict=True)
+            if digest not in known_images
+        }
+        logger.info(
+            "%s: encoding %d new text(s) and %d new image(s); the rest is unchanged",
+            document_id,
+            len(new_texts),
+            len(new_images),
+        )
+        encoded = _batched_embed(self.embedder.embed_text, new_texts, stage="embedding text chunks")
+        known_texts |= dict(zip(new_texts, encoded, strict=True))
+        if new_images:
+            # Both encoders together (~5 GB) do not leave room to encode images in the 6 GB
+            # container; the text encoder is loaded again when next needed.
+            release = getattr(self.embedder, "release_text_model", None)
+            if release is not None:
+                release()
+        encoded = _batched_embed(
+            self.embedder.embed_image, list(new_images.values()), stage="embedding figures"
+        )
+        known_images |= dict(zip(new_images, encoded, strict=True))
+        return [known_texts[t] for t in texts], [known_images[d] for d in digests]
 
     def _cleanup_draft(self, rev_id: UUID, document_id: str, revision: str) -> None:
         """Remove vectors, element rows and assets of a NON-active revision (best effort)."""

@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 from gridsight.domain.models import ElementType
 from gridsight.ingestion import extractor as extractor_mod
 from gridsight.ingestion.extractor import PDFExtractor, find_tessdata
-from gridsight.ingestion.pipeline import DocumentIngestionPipeline
+from gridsight.ingestion.pipeline import DocumentIngestionPipeline, _pixel_digest
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -111,3 +111,15 @@ def test_real_tesseract_reads_a_scanned_page(tmp_path: Path) -> None:
     assert all(c.structured_data["ocr_status"] == "ok" for c in chunks)
     assert "AL-07" in text
     assert "INV-03" in text
+
+
+def test_pixel_digest_ignores_png_compression() -> None:
+    """The same figure has different PNG bytes on Windows and Linux, but one identity."""
+    image = Image.effect_noise((64, 48), 40).convert("RGB")
+    fast, small, other = io.BytesIO(), io.BytesIO(), io.BytesIO()
+    image.save(fast, "PNG", compress_level=1)
+    image.save(small, "PNG", compress_level=9)
+    image.rotate(180).save(other, "PNG")
+    assert fast.getvalue() != small.getvalue()
+    assert _pixel_digest(fast.getvalue()) == _pixel_digest(small.getvalue())
+    assert _pixel_digest(fast.getvalue()) != _pixel_digest(other.getvalue())

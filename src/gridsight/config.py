@@ -204,6 +204,11 @@ class Settings(BaseSettings):
         """The configured generation chain, in order."""
         return [p.strip().lower() for p in self.llm_chain.split(",") if p.strip()]
 
+    @property
+    def usable_llm_providers(self) -> list[str]:
+        """The chain without the cloud providers that have no API key."""
+        return [p for p in self.llm_providers if p != "groq" or self.groq_api_key]
+
     @model_validator(mode="after")
     def _valid_chain(self) -> Settings:
         providers = self.llm_providers

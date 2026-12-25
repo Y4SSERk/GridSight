@@ -194,6 +194,19 @@ def test_purge_removes_old_superseded_revision_data_only(settings, reference_pdf
         assert pg.count_elements_by_revision(rev_b) >= 15
         assert pg.count_elements_by_revision(rev_c) >= 15
         assert purge(settings, document_ids=[doc], include_tables=False)["revisions"] == 0
+
+        # A draft belongs to a running ingestion; a day later that run was killed: purge it.
+        ids.append(pg.create_revision(doc, "D", file_hash_sha256="0" * 64))
+        assert purge(settings, document_ids=[doc], include_tables=False)["revisions"] == 0
+        with pg.engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE document_revisions SET ingested_at = NOW() - INTERVAL '2 days' "
+                    "WHERE id = :r"
+                ),
+                {"r": ids[-1]},
+            )
+        assert purge(settings, document_ids=[doc], include_tables=False)["revisions"] == 1
     finally:
         for rid in ids:
             if rid:

@@ -54,6 +54,8 @@ NO_EVIDENCE_MESSAGE = (
     "observed symptom."
 )
 
+NO_HISTORY_MESSAGE = "No past intervention is recorded on {equipment}."
+
 HISTORY_NEEDS_EQUIPMENT_MESSAGE = (
     "Which equipment do you mean? Select it in the equipment picker, then ask again: the "
     "maintenance history and the tickets are kept per equipment."
@@ -158,9 +160,12 @@ def system_prompt(
         else ""
     )
     visual_note = (
-        "Images were provided for visual search. NEVER give a definitive diagnosis "
-        "from an image alone; rely only on the documentary evidence found and "
-        "recommend an on-site check.\n"
+        "The user sent photos; you cannot see them. Evidence marked PHOTO_MATCH holds the "
+        "figures of the manuals most similar to a photo, closest first. This comparison is "
+        "automatic: it is often wrong and returns figures even for a photo of something else. "
+        "Say so in a few words, then list what each caption shows as a possibility to compare "
+        "with the photo, and cite each. NEVER give a definitive diagnosis from an image alone; "
+        "rely only on the documentary evidence found and recommend an on-site check.\n"
         if has_images
         else ""
     )

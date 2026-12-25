@@ -53,6 +53,7 @@ from gridsight.orchestration.prompts import (
     MISCONFIGURED_MESSAGE,
     MODEL_UNAVAILABLE_MESSAGE,
     NO_EVIDENCE_MESSAGE,
+    NO_HISTORY_MESSAGE,
     OVERLOADED_MESSAGE,
     open_tickets_message,
     repair_note,
@@ -140,6 +141,8 @@ _ABSTENTION_MARKERS = (
     "insufficient",
     "no evidence",
     "not enough evidence",
+    "none of the supplied evidence",
+    "none of the provided evidence",
 )
 
 
@@ -147,6 +150,18 @@ def is_abstention(answer: str) -> bool:
     """True when the answer explicitly declines for lack of evidence (needs no citation)."""
     text = strip_accents(answer.lower())
     return any(marker in text for marker in _ABSTENTION_MARKERS)
+
+
+def evidence_to_show(state: AssistantState) -> list[RetrievedElement]:
+    """The passages to list as sources: none under a refusal, which rests on none of them.
+
+    With a photo they stay: the figures that look like it are useful without an answer.
+    """
+    if is_abstention(state.get("final_response", "")) and not state.get("images"):
+        report = state.get("citation_report")
+        if report is None or not report.has_citations:
+            return []
+    return state.get("retrieved_evidence", [])
 
 
 def classify_intent(query: str, has_images: bool) -> Intent:
@@ -444,6 +459,10 @@ class WorkflowOrchestrator:
         history = state.get("mcp_history", [])
         if not evidence and not history:
             # Nothing to ground an answer on: never let the model answer from its own knowledge.
+            if state.get("intent") == "mcp_history":
+                self._stage("No intervention is recorded")
+                empty = NO_HISTORY_MESSAGE.format(equipment=state.get("equipment_id", ""))
+                return {"final_response": empty, "budget_tracker": tracker}
             self._stage("No passage of the manuals answers this")
             return {"final_response": NO_EVIDENCE_MESSAGE, "budget_tracker": tracker}
         tracker.increment()

@@ -347,7 +347,7 @@ def asset_image(document_id: str, element_id: str, user: UserDep, svc: SvcDep) -
 
 @app.get("/platform/status")
 def platform_status(user: UserDep, svc: SvcDep) -> dict[str, Any]:
-    """Active revisions the user may read, with their indexed vector counts, and the bucket."""
+    """Active revisions the user may read, with their vector counts; the bucket; who answers."""
     q = svc.qdrant
     documents = [
         {
@@ -370,6 +370,8 @@ def platform_status(user: UserDep, svc: SvcDep) -> dict[str, Any]:
         "documents": documents,
         "bucket": bucket,
         "bucket_exists": svc.minio.client.bucket_exists(bucket),
+        # In order: the first one receives the questions, the next ones are fallbacks.
+        "answer_providers": svc.settings.usable_llm_providers,
     }
 
 

@@ -217,7 +217,18 @@ def test_english_abstention_is_recognised() -> None:
     from gridsight.orchestration.graph import is_abstention
 
     assert is_abstention("There is no evidence in the documentation for this.")
+    assert is_abstention("I cannot answer: none of the supplied evidence covers this topic.")
     assert not is_abstention("Cracked cells appear as dark lines in EL images [1].")
+
+
+def test_a_refusal_shows_no_sources_unless_a_photo_was_sent() -> None:
+    from gridsight.orchestration.graph import evidence_to_show
+
+    refusal = {"final_response": "Insufficient evidence.", "retrieved_evidence": ["passage"]}
+    assert evidence_to_show(refusal) == []  # type: ignore[arg-type]
+    assert evidence_to_show({**refusal, "images": [b"photo"]}) == ["passage"]  # type: ignore[typeddict-item]
+    answer = {**refusal, "final_response": "Cracks appear as dark lines [1]."}
+    assert evidence_to_show(answer) == ["passage"]  # type: ignore[arg-type]
 
 
 def _orchestrator(model_answers: list[str], report_valid: list[bool]) -> tuple[object, MagicMock]:
@@ -1247,6 +1258,7 @@ def test_history_question_without_equipment_asks_which_one() -> None:
         equipment_id="PV-SITE-01",
     )
     assert state["intent"] == "mcp_history"
+    assert state["final_response"] == "No past intervention is recorded on PV-SITE-01."
     mcp.get_equipment_history.assert_called_once_with("PV-SITE-01")
 
 

@@ -436,6 +436,37 @@ def test_answer_lists_its_source_pages_and_fits_telegram() -> None:
     assert long.endswith("[Answer shortened: see GridSight]")
 
 
+def _cite(page: int, element: str) -> str:
+    return f"[DOC: IEA-X REV: 1.0+202612250056 PAGE: {page} ELEM: {element}]"
+
+
+def test_answer_is_readable_on_a_phone() -> None:
+    """Numbered references instead of 90-character tags, and no Markdown left in the text."""
+    answer = (
+        f"## Causes\n**Shading** heats the cell{_cite(44, 'P44-PARA-01')}"
+        f"{_cite(44, 'P44-PARA-02')}.\n* 3 * 4 cells\n\n"
+        "| Defect | Cause | Risk |\n|---|:--|---|\n"
+        f"| **PID** | voltage {_cite(48, 'P48-PARA-01')} | |\n"
+    )
+    evidence = [MagicMock(document_id="IEA-X", page_number=p) for p in (44, 48, 90)]
+    text = format_answer({"final_response": answer, "retrieved_evidence": evidence})
+    assert text == (
+        "Causes\nShading heats the cell [1].\n- 3 * 4 cells\n\n"
+        "- PID\n  Cause: voltage [2]\n\n"
+        "Sources:\n[1] IEA-X, p. 44\n[2] IEA-X, p. 48"
+    )
+
+
+def test_long_answer_keeps_its_sources_and_a_refusal_lists_none() -> None:
+    evidence = [MagicMock(document_id="IEA-X", page_number=9)]
+    long = {"final_response": f"PID {_cite(9, 'P09-PARA-01')} " + "x" * 9000}
+    text = format_answer({**long, "retrieved_evidence": evidence})  # type: ignore[typeddict-item]
+    assert len(text) <= MAX_REPLY_CHARS
+    assert text.endswith("[Answer shortened: see GridSight]\n\nSources:\n[1] IEA-X, p. 9")
+    refusal = "I cannot answer: none of the supplied evidence covers this."
+    assert format_answer({"final_response": refusal, "retrieved_evidence": evidence}) == refusal
+
+
 # ----------------------------------------------------------------------------- API route
 
 

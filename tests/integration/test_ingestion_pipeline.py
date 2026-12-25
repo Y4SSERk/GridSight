@@ -5,13 +5,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
+import numpy as np
 import pytest
+from sqlalchemy import text
 
 from gridsight.domain.models import ValidationReport
 from gridsight.ingestion.pipeline import DocumentIngestionPipeline
 from gridsight.storage.minio import MinIOStorageAdapter
 from gridsight.storage.postgres import PostgresStorageAdapter
 from gridsight.storage.qdrant import QdrantStorageAdapter
+from tests.doubles import HashEmbedder
 from tests.integration.reference_manual import TITLE
 
 if TYPE_CHECKING:
@@ -96,6 +99,63 @@ class TestDocumentIngestionPipeline:
         # Assert active_revision_id was not touched
         doc = pg.get_document("PV-DOC-001")
         assert doc["active_revision_id"] == active_before["id"]
+
+    def test_reprocessing_encodes_only_what_changed(self, settings, reference_pdf: Path):
+        """Unchanged content keeps its vectors; another embedding model re-encodes everything."""
+
+        class CountingEmbedder(HashEmbedder):
+            def __init__(self) -> None:
+                self.encoded: list[object] = []
+
+            def embed_text(self, texts):
+                self.encoded += texts
+                return super().embed_text(texts)
+
+            def embed_image(self, images_bytes):
+                self.encoded += images_bytes
+                return super().embed_image(images_bytes)
+
+        def ingest(document_id: str, revision: str, embedder: CountingEmbedder):
+            pipeline = DocumentIngestionPipeline(settings=settings, embedder=embedder)
+            return pipeline.ingest(reference_pdf, document_id=document_id, revision=revision)
+
+        first, again, other = CountingEmbedder(), CountingEmbedder(), CountingEmbedder()
+        qdrant, pg = QdrantStorageAdapter(settings), PostgresStorageAdapter(settings)
+        try:
+            before = ingest("PV-DOC-REUSE", "1.0", first)
+            assert first.encoded
+            after = ingest("PV-DOC-REUSE", "1.0+reprocessed", again)
+            assert again.encoded == []
+            assert after.status == "active"
+            assert after.vector_count == before.vector_count
+
+            for collection in (qdrant.TEXT_COLLECTION, qdrant.VISUAL_COLLECTION):
+                old, new = (
+                    qdrant.revision_vectors(
+                        collection, r.revision_id, first.model_id, "content_hash"
+                    )
+                    for r in (before, after)
+                )
+                assert old
+                assert old.keys() == new.keys()
+                assert all(np.allclose(old[k], new[k], atol=1e-6) for k in old)
+
+            other.model_id = "another-model"
+            ingest("PV-DOC-REUSE", "1.0+other-model", other)
+            assert len(other.encoded) == len(first.encoded)
+        finally:  # the shared test database must not keep a document of another model
+            with pg.engine.begin() as conn:
+                params = {"d": "PV-DOC-REUSE"}
+                revisions = conn.execute(
+                    text("SELECT id FROM document_revisions WHERE document_id = :d"), params
+                ).scalars()
+                for revision_id in list(revisions):
+                    qdrant.delete_revision_everywhere(revision_id)
+                conn.execute(
+                    text("UPDATE documents SET active_revision_id = NULL WHERE document_id = :d"),
+                    params,
+                )
+                conn.execute(text("DELETE FROM documents WHERE document_id = :d"), params)
 
     def test_failed_ingestion_aborts_cleanly_without_altering_active_revision(
         self, settings, reference_pdf: Path

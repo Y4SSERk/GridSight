@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import warnings
+from typing import Any, cast
 from uuid import UUID
 
 from qdrant_client import QdrantClient
@@ -100,6 +101,30 @@ class QdrantStorageAdapter:
             count_filter=_revision_filter([str(revision_id)]),
             exact=True,
         ).count
+
+    def revision_vectors(
+        self, collection_name: str, revision_id: str | UUID, embedding_model: str, key: str
+    ) -> dict[str, list[float]]:
+        """A revision's vectors by the value of payload field `key`, for one embedding model."""
+        found: dict[str, list[float]] = {}
+        offset: Any = None
+        while True:
+            points, offset = self.client.scroll(
+                collection_name=collection_name,
+                scroll_filter=_revision_filter([str(revision_id)]),
+                limit=256,
+                offset=offset,
+                with_payload=[key, "embedding_model"],
+                with_vectors=True,
+            )
+            for point in points:
+                payload = point.payload or {}
+                value = payload.get(key)
+                same_model = payload.get("embedding_model") == embedding_model
+                if value and same_model and isinstance(point.vector, list):
+                    found[str(value)] = cast("list[float]", point.vector)
+            if offset is None:
+                return found
 
     def delete_revision_points(self, collection_name: str, revision_id: str | UUID) -> None:
         """Delete all points associated with a specific revision_id."""

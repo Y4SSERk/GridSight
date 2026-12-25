@@ -186,6 +186,32 @@ def test_search_hybrid_preserves_image_only_and_combined_queries_without_lexical
     ids = {el.element_id for el in combined}
     assert "FIG-04" in ids
     assert "P03-PARA-01" in ids
+    # The closest figure leads whatever the text ranking says, and the model is told what it is.
+    assert [(el.element_id, el.photo_match) for el in combined] == [
+        ("FIG-04", True),
+        ("P03-PARA-01", False),
+    ]
+    assert svc.format_context(combined).count("PHOTO_MATCH:") == 1
+
+    # One photo gets three different leads (a caption repeated in a row counts once); three
+    # photos get one each.
+    def figure(n: int, caption: str) -> RetrievedElement:
+        return fig.model_copy(
+            update={"element_id": f"FIG-{n}", "content_text": f"Figure FIG-{n}: {caption}"}
+        )
+
+    qdrant.search_visual.return_value = [
+        figure(1, "PID"), figure(2, "PID"), figure(3, "Hot spot"), figure(5, "Soiling"),
+        figure(6, "Corrosion"),
+    ]  # fmt: skip
+    found = svc.search_hybrid(
+        "", access_groups=["technicians"], query_images=[b"a"], top_k_rerank=5
+    )
+    assert [el.element_id for el in found if el.photo_match] == ["FIG-1", "FIG-3", "FIG-5"]
+    assert len(found) == 5
+    embedder.embed_image.return_value = [[0.2] * 1024] * 3
+    found = svc.search_hybrid("", access_groups=["technicians"], query_images=[b"a", b"b", b"c"])
+    assert [el.element_id for el in found if el.photo_match] == ["FIG-1"]
 
 
 class _CalibratedReranker:

@@ -300,3 +300,21 @@ def test_light_unmerged_reference_is_bit_identical_to_jina() -> None:
     texts = [f"t{i}" for i in range(10)]
     expected = model.encode(texts)
     np.testing.assert_array_equal(embedder_mod._encode_unmerged_light(model, texts), expected)
+
+
+def test_word_table_takes_half_the_memory_and_still_gives_float32_rows(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import torch
+
+    monkeypatch.setattr(embedder_mod, "_MERGE_ROWS", 3)
+    model, _ = _jina_layout_model()
+    assert embedder_mod.merge_task_lora(model) is True
+    before = model.emb(torch.arange(10))
+    embedder_mod.store_word_table_in_half(model)
+
+    assert model.emb.parametrizations.weight.original.dtype == torch.float16
+    assert model.lin.parametrizations.weight.original.dtype == torch.float32
+    # Jina's code types its buffers after the layer's first parameter.
+    assert next(model.emb.parameters()).dtype == torch.float32
+    rows = model.emb(torch.arange(10))
+    assert rows.dtype == torch.float32
+    torch.testing.assert_close(rows, before, rtol=2e-3, atol=1e-4)

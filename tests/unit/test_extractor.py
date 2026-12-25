@@ -6,7 +6,7 @@ import pymupdf
 import pytest
 
 from gridsight.domain.models import ElementType, ExtractedChunk
-from gridsight.ingestion.extractor import PDFExtractor
+from gridsight.ingestion.extractor import PDFExtractor, example_captions
 
 
 @pytest.mark.unit
@@ -132,6 +132,99 @@ def test_gridsight_fig_label_still_recognised(tmp_path) -> None:
     assert fig.element_id == "FIG-04"
     assert fig.structured_data["is_technical_diagram"] is True
     assert fig.caption.startswith("FIG-04")
+
+
+def _photo_sheet_pdf(tmp_path, *, labels: bool = True):
+    """An IEA-style "Examples" sheet: two rows of photos, captions under them, rating icons."""
+    import io
+
+    from PIL import Image
+
+    pdf_path = tmp_path / "sheet.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((40, 40), "EXAMPLES (page1)")
+
+    def photo(x0: float, y0: float, x1: float, y1: float, shade: int) -> None:
+        buf = io.BytesIO()
+        Image.new("RGB", (60, 40), (shade, 60, 90)).save(buf, format="PNG")
+        rect = pymupdf.Rect(x0, y0, x1, y1)
+        page.insert_image(rect, stream=buf.getvalue(), keep_proportion=False)
+
+    if labels:
+        page.insert_text((40, 90), "Examples")
+        page.insert_text((40, 103), "1-2")
+    photo(105, 80, 255, 220, 10)
+    photo(260, 80, 410, 220, 20)
+    page.insert_text((300, 120), "65")  # a value printed over the photo, not a caption
+    page.insert_text((110, 240), "Zoom of a snail track with delami-", fontsize=8)
+    page.insert_text((110, 253), "nation of the encapsulant.", fontsize=8)
+    # A justified caption: its widely spaced words must not become separate captions.
+    page.insert_text((265, 240), "Weathered", fontsize=8)
+    page.insert_text((345, 240), "connector.", fontsize=8)
+    page.insert_text((40, 285), "Severity")
+    photo(110, 272, 130, 290, 30)  # rating icon
+
+    if labels:
+        page.insert_text((40, 330), "Example 3")
+    # Its box starts in the row above, as a clipped image's does.
+    photo(105, 200, 410, 480, 40)
+    page.insert_text((110, 500), "Burn mark on the backsheet.")
+    doc.save(str(pdf_path))
+    doc.close()
+    return pdf_path
+
+
+@pytest.mark.unit
+def test_example_photos_get_the_caption_under_them(tmp_path) -> None:
+    """Fact-sheet photos ("Examples 1-3") are technical figures; the rating icons are not."""
+    chunks = PDFExtractor().extract(_photo_sheet_pdf(tmp_path))
+    figures = [c for c in chunks if c.element_type == ElementType.FIGURE]
+    technical = [f for f in figures if f.structured_data["is_technical_diagram"]]
+    assert {f.caption for f in technical} == {
+        "Examples 1-2: Zoom of a snail track with delamination of the encapsulant.",
+        "Examples 1-2: Weathered connector.",
+        "Example 3: Burn mark on the backsheet.",
+    }
+    assert {f.structured_data["figure_label"] for f in technical} == {"Examples 1-2", "Example 3"}
+    assert all(f.content_text.endswith(f.caption) for f in technical)
+    (icon,) = [f for f in figures if f not in technical]
+    assert icon.structured_data["image_kind"] != "technical_diagram"
+    assert not icon.caption
+    assert len({f.element_id for f in figures}) == len(figures) == 4
+
+
+@pytest.mark.unit
+def test_photos_without_example_labels_stay_illustrations(tmp_path) -> None:
+    """Text under a photo is not taken for a caption unless the row is labelled "Examples"."""
+    chunks = PDFExtractor().extract(_photo_sheet_pdf(tmp_path, labels=False))
+    figures = [c for c in chunks if c.element_type == ElementType.FIGURE]
+    assert figures
+    assert not any(f.structured_data["is_technical_diagram"] for f in figures)
+
+
+@pytest.mark.unit
+def test_example_captions_on_iea_fact_sheets() -> None:
+    """On the real fact sheets, nearly every photo is captioned, each with its own text."""
+    from pathlib import Path
+
+    pdf_path = Path("data/knowledge_base/source_pdfs/iea_pv_failure_fact_sheets_2025.pdf")
+    if not pdf_path.exists():
+        pytest.skip("Knowledge-base PDF not placed yet")
+    with pymupdf.open(str(pdf_path)) as doc:
+        by_page = {n: {c for _, c in example_captions(doc[n - 1]).values()} for n in (32, 40, 66)}
+        assert sum(len(example_captions(page)) for page in doc) >= 200
+    burn, pid, connectors = by_page[32], by_page[40], by_page[66]
+    assert "Examples 1-3: Burn mark at the backsheet with cracked backsheet [Sinclair17]." in burn
+    # "Isc bias" and "Rear" are printed over these images: they are not captions.
+    assert len(pid) == 2
+    assert all(c.startswith("Examples 7-8: PID-s affected") for c in pid)
+    # Captions PyMuPDF returns as one block, or word by word, still go to the right photo.
+    assert {
+        "Examples 1-3: Weathered connector [K\u00f6ntges17].",
+        "Examples 1-3: Cracked connector [K\u00f6ntges17].",
+        "Examples 1-3: Corroded connector [K\u00f6ntges17].",
+    } <= connectors
 
 
 _EL_REPORT = "data/knowledge_base/source_pdfs/iea_el_imaging_2018.pdf"

@@ -291,11 +291,14 @@ class ModelChain:
         return [p.name for p in self._providers]
 
     def warm_up(self) -> None:
-        """Load the local model now (cloud providers need no warm-up)."""
-        for provider in self._providers:
-            warm = getattr(provider.client, "warm_up", None)
-            if warm is not None:
-                warm()
+        """Load the first provider's model now, if it is a local one.
+
+        A local fallback stays unloaded until it is needed: kept in memory next to the
+        retrieval models (2.2 GB for llama3.2:3b), it ran a 16 GB machine out of memory.
+        """
+        warm = getattr(self._providers[0].client, "warm_up", None)
+        if warm is not None:
+            warm()
 
     def generate(
         self,

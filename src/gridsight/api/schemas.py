@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
+from gridsight.orchestration.graph import evidence_to_show
+
 if TYPE_CHECKING:
     from gridsight.orchestration.graph import AssistantState
     from gridsight.retrieval.citation import CitationReport
@@ -101,7 +103,7 @@ def query_response(state: AssistantState) -> QueryResponse:
                 has_asset=bool(e.minio_asset_key),
                 match_type=e.match_type.value,
             )
-            for e in state.get("retrieved_evidence", [])
+            for e in evidence_to_show(state)
         ],
         citations_valid=report.is_valid if report else None,
         citation_status=report.verification_status if report else None,

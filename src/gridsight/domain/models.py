@@ -90,6 +90,9 @@ class RetrievedElement(BaseModel):
     access_groups: list[str] = Field(default_factory=lambda: ["default"])
     equipment_type: str | None = None
     structured_data: dict[str, Any] = Field(default_factory=dict)
+    photo_match: bool = Field(
+        default=False, description="One of the figures most similar to a photo of the question"
+    )
 
 
 class EmbeddingModelMismatchError(RuntimeError):

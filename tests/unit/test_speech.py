@@ -8,12 +8,14 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
+import httpx
 import pytest
 
 from gridsight.config import Settings
 from gridsight.inference import ModelBusyError
 from gridsight.security.auth import AuthError, Principal
 from gridsight.speech import MAX_AUDIO_BYTES, AudioRejectedError, WhisperTranscriber
+from gridsight.ui.api_client import ApiClient
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -119,3 +121,22 @@ def test_transcribe_sheds_load_when_the_models_stay_busy(client: TestClient) -> 
     with patch("gridsight.speech.transcribe_before", side_effect=ModelBusyError("busy")):
         status, _ = _post(client, b"SPEECH:hello")
     assert status == 503
+
+
+def test_web_client_sends_the_recording() -> None:
+    """Through the real HTTP client: a mocked one hid a crash before anything was sent."""
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"text": "why is string 3 low"})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as http,
+        patch("gridsight.ui.api_client._http", return_value=http),
+    ):
+        text = ApiClient("http://api", token="t").transcribe(b"RIFF...", "audio/wav")
+
+    assert text == "why is string 3 low"
+    assert seen[0].url.path == "/transcribe"
+    assert b"RIFF..." in seen[0].content

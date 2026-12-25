@@ -371,3 +371,12 @@ def test_factory_builds_the_configured_chain_and_skips_keyless_providers() -> No
 
     with pytest.raises(RuntimeError, match="No usable model provider"):
         model_client.get_model_client(Settings(llm_chain="groq", groq_api_key=""))
+
+
+def test_only_the_first_provider_is_loaded_at_startup() -> None:
+    """A local fallback held in memory next to the retrieval models exhausted a 16 GB host."""
+    local = MagicMock()
+    ModelChain([("groq", _fake("answer")), ("ollama", local)]).warm_up()
+    local.warm_up.assert_not_called()
+    ModelChain([("ollama", local)]).warm_up()
+    local.warm_up.assert_called_once()

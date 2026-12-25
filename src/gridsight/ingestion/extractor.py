@@ -12,6 +12,7 @@ import hashlib
 import io
 import logging
 import re
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,150 @@ _FIGURE_CAPTION = re.compile(
     r"^[ \t]*((?:Figure|Fig\.)[ \t]*\d+(?:[-.]\d+)*)[ \t]*(?:[:.\u2013-][ \t]*|[ \t]+)(?=[A-Z])",
     re.MULTILINE,
 )
+# The row label of a photo sheet ("Examples 10-12", "Example 18"): see `example_captions`.
+_EXAMPLE_LABEL = re.compile(r"Examples? \d+(?: ?[-\u2013] ?\d+)?")
+EXAMPLE_PHOTO_MIN_HEIGHT = 40.0  # points; the severity icons under the photos are ~18 pt tall
+EXAMPLE_CAPTION_MIN_OVERLAP = 0.5  # shared width, as a share of the narrower of photo/caption
+
+
+@dataclass(frozen=True)
+class _Line:
+    """One line of page text: its box, its text and the PyMuPDF block it belongs to."""
+
+    rect: pymupdf.Rect
+    text: str
+    block: int
+
+
+def _caption_lines(lines: list[_Line]) -> list[_Line]:
+    """The captions of a photo row: its longest run of consecutive lines.
+
+    Values printed over the photos ("Isc bias", a temperature scale) are short runs, set
+    apart vertically from the captions.
+    """
+    runs: list[list[_Line]] = []
+    for line in sorted(lines, key=lambda item: item.rect.y0):
+        if runs and line.rect.y0 - runs[-1][-1].rect.y0 < 1.7 * line.rect.height:
+            runs[-1].append(line)
+        else:
+            runs.append([line])
+    return max(runs, key=lambda run: sum(len(item.text) for item in run), default=[])
+
+
+def _caption_columns(lines: list[_Line]) -> list[list[_Line]]:
+    """Split captions printed side by side: lines whose horizontal extents overlap go together.
+
+    PyMuPDF's own blocks cannot be used for this: neighbouring captions on the same baselines
+    often come out as a single block.
+    """
+    columns: list[list[_Line]] = []
+    right = 0.0
+    for line in sorted(lines, key=lambda item: item.rect.x0):
+        if columns and line.rect.x0 < right:
+            columns[-1].append(line)
+        else:
+            columns.append([line])
+            right = line.rect.x1
+        right = max(right, line.rect.x1)
+    return columns
+
+
+def _caption_under(photo: pymupdf.Rect, columns: list[list[_Line]]) -> list[str]:
+    """The caption text(s) lying under a photo, left to right."""
+    groups: list[list[_Line]] = []
+    for column in columns:
+        x0, x1 = min(n.rect.x0 for n in column), max(n.rect.x1 for n in column)
+        shared = min(photo.x1, x1) - max(photo.x0, x0)
+        if shared < EXAMPLE_CAPTION_MIN_OVERLAP * min(photo.width, x1 - x0):
+            continue
+        # The widely spaced words of a justified line ("Weathered   connector") look like
+        # columns, but they share their block with the rest of the caption.
+        if groups and groups[-1][0].block == column[0].block:
+            groups[-1].extend(column)
+        else:
+            groups.append(list(column))
+    texts = []
+    for group in groups:
+        group.sort(key=lambda n: (round(n.rect.y0), n.rect.x0))
+        text = "\n".join(n.text.strip() for n in group)
+        # Words hyphenated at a line end are joined back ("delami-\nnation").
+        texts.append(" ".join(re.sub(r"(?<=\w)-\n(?=[a-z])", "", text).split()))
+    return texts
+
+
+def _example_labels(lines: list[_Line]) -> list[tuple[pymupdf.Rect, str]]:
+    """The row labels of a photo sheet, top to bottom; the number may be on the next line."""
+    labels = []
+    for line in lines:
+        if not re.match(r"\s*Examples?\b", line.text):
+            continue
+        rect = line.rect
+        below = [
+            n.text
+            for n in lines
+            if n.rect.x1 <= rect.x1 + rect.height and 0 < n.rect.y0 - rect.y0 < 2 * rect.height
+        ]
+        for candidate in (line.text, *(f"{line.text} {text}" for text in below)):
+            label = " ".join(candidate.split())
+            if _EXAMPLE_LABEL.fullmatch(label):
+                labels.append((rect, label))
+                break
+    return sorted(labels, key=lambda item: item[0].y0)
+
+
+def example_captions(page: pymupdf.Page) -> dict[int, tuple[str, str]]:
+    """Caption of each photo on an "Examples" sheet: image xref -> (row label, caption).
+
+    The IEA failure fact sheets show their defect photos in rows with no "Figure N" caption:
+    a label in the left margin ("Examples 10-12"), the photos side by side, each photo's
+    caption under it, then a "Severity" line of rating icons. A photo gets the caption of its
+    row that lies under it; one image spanning several columns gets them all. Icons are too
+    small to be photos and get none. Returns {} for a page without such row labels.
+    """
+    lines = [
+        _Line(pymupdf.Rect(line["bbox"]), text, block["number"])
+        for block in page.get_text("dict")["blocks"]
+        if block["type"] == 0
+        for line in block["lines"]
+        if (text := "".join(span["text"] for span in line["spans"])).strip()
+    ]
+    labels = _example_labels(lines)
+
+    # Each row: its label, the band its photos occupy, and its captions by column.
+    rows: list[tuple[str, float, float, list[list[_Line]]]] = []
+    for idx, (label_rect, label) in enumerate(labels):
+        top = label_rect.y0 - 1
+        bottom = labels[idx + 1][0].y0 - 1 if idx + 1 < len(labels) else page.rect.y1
+        row = [n for n in lines if top <= n.rect.y0 < bottom]
+        # The rating line closes the captions; what follows it is not about the photos.
+        severity = [n.rect.y0 for n in row if n.text.strip().startswith("Severity")]
+        end = min(severity, default=bottom)
+        captions = _caption_lines(
+            [n for n in row if n.rect.x0 >= label_rect.x1 and n.rect.y0 < end]
+        )
+        if captions:
+            rows.append((label, top, captions[0].rect.y0, _caption_columns(captions)))
+    if not rows:
+        return {}
+
+    found: dict[int, tuple[str, list[str]]] = {}
+    for info in page.get_image_info(xrefs=True):
+        # The reported box ignores clipping, so it may spill over the page or the next row:
+        # the photo belongs to the row whose photo band it covers most.
+        photo = pymupdf.Rect(info["bbox"]) & page.rect
+        covered, (label, _, _, columns) = max(
+            ((min(photo.y1, row[2]) - max(photo.y0, row[1]), row) for row in rows),
+            key=lambda item: item[0],
+        )
+        if covered < EXAMPLE_PHOTO_MIN_HEIGHT:
+            continue
+        for text in _caption_under(photo, columns):
+            texts = found.setdefault(int(info["xref"]), (label, []))[1]
+            if text not in texts:
+                texts.append(text)
+    return {
+        xref: (label, f"{label}: {' | '.join(texts)}") for xref, (label, texts) in found.items()
+    }
 
 
 @lru_cache(maxsize=1)
@@ -279,10 +424,11 @@ class PDFExtractor:
     def _extract_figures(self, page: pymupdf.Page, page_number: int) -> list[ExtractedChunk]:
         """Extract embedded images with their figure ID and caption.
 
-        Two labelling styles are recognised: GridSight's own `FIG-01 : caption` labels, and the
-        published style `Figure 2-1: caption` (IEA-PVPS reports and similar). A page whose
-        images carry a figure caption holds technical figures; uncaptioned images are kept as
-        illustrations.
+        Three labelling styles are recognised: GridSight's own `FIG-01 : caption` labels, the
+        published style `Figure 2-1: caption` (IEA-PVPS reports and similar), and the photo
+        rows of failure fact sheets (`Examples 10-12`, see `example_captions`). A page whose
+        images carry a figure caption holds technical figures; on a photo sheet, each photo
+        has its own caption. Uncaptioned images are kept as illustrations.
         """
         fig_chunks: list[ExtractedChunk] = []
         images = page.get_images()
@@ -295,30 +441,32 @@ class PDFExtractor:
         defined = re.findall(r"^\s*(FIG-\d+)\s*[:\-\u2013]", page_text, re.MULTILINE)
         fig_refs = defined or re.findall(r"FIG-\d+", page_text)
         published = None if fig_refs else _FIGURE_CAPTION.search(page_text)
-        is_technical = bool(fig_refs) or published is not None
+        page_is_technical = bool(fig_refs) or published is not None
+        examples = {} if page_is_technical else example_captions(page)
         # Published figure numbers repeat across a report (a second "Figure 6" in another
         # chapter), so those figures keep a page-based ID and store their label alongside.
         default_fig_id = fig_refs[0] if fig_refs else f"FIG-P{page_number:02d}"
-        figure_label = published.group(1) if published else ""
+        page_label = published.group(1) if published else ""
 
-        caption = ""
+        page_caption = ""
         if published:
-            caption = page_text[published.start() :].strip().split("\n", 1)[0].strip()
+            page_caption = page_text[published.start() :].strip().split("\n", 1)[0].strip()
         else:
             for line in page_text.splitlines():
                 line_s = line.strip()
                 if default_fig_id in line_s:
-                    caption = line_s
+                    page_caption = line_s
                     break
-
-        image_kind = (
-            "technical_diagram"
-            if is_technical
-            else ("cover_illustration" if page_number == 1 else "illustration")
-        )
 
         for img_idx, img_info in enumerate(images, start=1):
             xref = img_info[0]
+            figure_label, caption = examples.get(xref, (page_label, page_caption))
+            is_technical = page_is_technical or xref in examples
+            image_kind = (
+                "technical_diagram"
+                if is_technical
+                else ("cover_illustration" if page_number == 1 else "illustration")
+            )
             base_image = page.parent.extract_image(xref)
             image_bytes = base_image.get("image")
 

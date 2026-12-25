@@ -7,7 +7,8 @@ Run periodically (e.g. nightly cron / scheduled task):  uv run gridsight purge
   (tickets keep their approval link for traceability).
 - audit_log: rows older than `audit_retention_days`.
 - telegram_link_codes: expired codes.
-- revisions: for FAILED revisions and SUPERSEDED revisions beyond the most recent
+- revisions: for FAILED revisions, DRAFT revisions older than one day (their ingestion was killed
+  before it could clean up) and SUPERSEDED revisions beyond the most recent
   `superseded_revisions_kept` per document, delete their Qdrant points, MinIO assets and element
   rows. The revision row itself is kept (marked `purged_at`) as a lightweight history.
 """
@@ -69,11 +70,12 @@ def _revisions_to_purge(
                 FROM document_revisions dr
                 JOIN documents d ON d.document_id = dr.document_id
                 WHERE dr.id IS DISTINCT FROM d.active_revision_id
-                  AND dr.status IN ('failed', 'superseded')
+                  AND (dr.status IN ('failed', 'superseded')
+                       OR (dr.status = 'draft' AND dr.ingested_at < NOW() - INTERVAL '1 day'))
                   AND (dr.validation_report IS NULL OR NOT dr.validation_report ? 'purged_at')
                   AND (CAST(:docs AS varchar[]) IS NULL OR dr.document_id = ANY(:docs))
             ) ranked
-            WHERE status = 'failed' OR rn > :keep
+            WHERE status <> 'superseded' OR rn > :keep
             """
         ),
         {"keep": keep, "docs": document_ids},

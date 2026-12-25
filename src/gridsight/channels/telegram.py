@@ -48,6 +48,8 @@ from gridsight import speech
 from gridsight.api.limits import QueryRateLimiter
 from gridsight.application import ask
 from gridsight.inference import ModelBusyError
+from gridsight.orchestration.graph import evidence_to_show
+from gridsight.retrieval.citation import CANONICAL_CITATION_PATTERN
 from gridsight.security.auth import AuthError, audit
 
 if TYPE_CHECKING:
@@ -323,23 +325,76 @@ class _PendingTicket:
     expires: float
 
 
+_TABLE_ROW = re.compile(r"^\s*\|(.+)\|\s*$")
+_TABLE_RULE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
+
+
+def plain_text(markdown: str) -> str:
+    """The model's Markdown as plain text: Telegram shows `**`, `#` and `|` literally.
+
+    A table does not fit a phone: each row becomes a list item, its cells named by the header.
+    """
+    out: list[str] = []
+    header: list[str] = []
+    lines = re.sub(r"<br\s*/?>", " ", markdown).split("\n")
+    for index, line in enumerate(lines):
+        row = _TABLE_ROW.match(line)
+        if row is None:
+            header = []
+            line = re.sub(r"^\s{0,3}#{1,6}\s+", "", line)
+            out.append(re.sub(r"^(\s*)\*\s+", r"\1- ", line))
+            continue
+        if _TABLE_RULE.match(line):
+            continue
+        cells = [cell.strip() for cell in row.group(1).split("|")]
+        if index + 1 < len(lines) and _TABLE_RULE.match(lines[index + 1]):
+            header = cells
+            continue
+        names = [f"{name}: " if name else "" for name in header[1:]]
+        names += [""] * (len(cells) - 1 - len(names))
+        out.append(f"- {cells[0]}")
+        out += [f"  {name}{cell}" for name, cell in zip(names, cells[1:], strict=False) if cell]
+    text = re.sub(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", r"\2", "\n".join(out))
+    text = re.sub(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])", r"\1", text)
+    return re.sub(r"\n{3,}", "\n\n", text.replace("`", "")).strip()
+
+
+def _numbered_sources(answer: str) -> tuple[str, list[str]]:
+    """The answer with each canonical citation as `[n]`, and the page each number stands for."""
+    numbers: dict[tuple[str, int], int] = {}
+
+    def number(match: re.Match[str]) -> str:
+        page = (match["doc_id"], int(match["page"]))
+        return f"[{numbers.setdefault(page, len(numbers) + 1)}]"
+
+    answer = CANONICAL_CITATION_PATTERN.sub(number, answer)
+    answer = re.sub(r"(\[\d+\])(?:\s*\1)+", r"\1", answer)  # two passages of one page
+    answer = re.sub(r"(?<=[\w.,;:)%*])(?=\[\d+\])", " ", answer)
+    return answer, [f"[{n}] {doc}, p. {page}" for (doc, page), n in numbers.items()]
+
+
 def format_answer(state: AssistantState) -> str:
     """The reply text: the answer, then the pages it rests on."""
-    answer = str(state.get("final_response") or "").strip()
-    pages: dict[str, set[int]] = {}
-    for e in state.get("retrieved_evidence") or []:
-        pages.setdefault(e.document_id, set()).add(e.page_number)
-    if pages and not state.get("is_blocked") and not state.get("pending_approval"):
-        lines = [f"- {doc}, p. {', '.join(map(str, sorted(p)))}" for doc, p in pages.items()]
-        answer += "\n\nSources:\n" + "\n".join(lines)
+    answer, sources = _numbered_sources(str(state.get("final_response") or "").strip())
+    answer = plain_text(answer)
+    if not sources:
+        # No citation to number: list the pages that were read.
+        pages: dict[str, set[int]] = {}
+        for e in evidence_to_show(state):
+            pages.setdefault(e.document_id, set()).add(e.page_number)
+        sources = [f"- {doc}, p. {', '.join(map(str, sorted(p)))}" for doc, p in pages.items()]
+    tail = ""
+    if sources and not state.get("is_blocked") and not state.get("pending_approval"):
+        tail += "\n\nSources:\n" + "\n".join(sources)
     report = state.get("citation_report")
     if report is not None and report.has_citations and not report.is_valid:
-        answer += "\n\n(Some citations could not be verified: check them in GridSight.)"
+        tail += "\n\n(Some citations could not be verified: check them in GridSight.)"
     if state.get("pending_approval"):
-        answer += "\n\nReply /approve to create this ticket, or /cancel."
-    if len(answer) > MAX_REPLY_CHARS:
-        answer = answer[: MAX_REPLY_CHARS - 40].rstrip() + "\n\n[Answer shortened: see GridSight]"
-    return answer
+        tail += "\n\nReply /approve to create this ticket, or /cancel."
+    room = MAX_REPLY_CHARS - len(tail)
+    if len(answer) > room:  # shorten the text, never the sources
+        answer = answer[: room - 40].rstrip() + "\n\n[Answer shortened: see GridSight]"
+    return answer + tail
 
 
 class TelegramBot:

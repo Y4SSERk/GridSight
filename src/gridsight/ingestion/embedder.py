@@ -14,6 +14,10 @@ from gridsight.inference import model_slot
 
 logger = logging.getLogger(__name__)
 
+# Images encoded per forward pass. Working memory grows with it (measured on 3 photos: 260 MB
+# one at a time, 760 MB together) and on CPU a larger batch is hardly faster (33 s against 30).
+IMAGE_BATCH_SIZE = 1
+
 _LORA_PROBE = "Wiring diagram of an inverter"
 
 
@@ -138,6 +142,25 @@ def merge_task_lora(model: Any) -> bool:
                     base[rows].add_(delta)
             param.lora_forward = merged
     return True
+
+
+def store_word_table_in_half(model: Any) -> None:
+    """Keep the merged word-embedding table in float16; the rows a text uses are converted back.
+
+    The table (250k x 1024) takes 1 GB in float32 and 500 MB so; it is published in float16, and
+    a query reads a few rows of it. It becomes a buffer because Jina's code sizes its work in
+    the type of the layer's first parameter, which must stay float32. The caller verifies the
+    vectors.
+    """
+    import torch
+
+    for layer in _lora_layers(model):
+        if isinstance(layer, torch.nn.Embedding) and layer.num_embeddings > _MERGE_ROWS:
+            weight: Any = getattr(layer, "parametrizations").weight  # noqa: B009
+            table = weight.original.data.half()
+            del weight.original
+            weight.register_buffer("original", table)
+            layer.register_forward_hook(lambda _layer, _inputs, rows: rows.float())
 
 
 def _encode_unmerged_light(model: Any, texts: list[str]) -> Any:
@@ -299,6 +322,7 @@ class SentenceTransformerEmbeddingService:
             return reload(held)
         if not merged:
             return model
+        store_word_table_in_half(model)
         after = model.encode([_LORA_PROBE], normalize_embeddings=True)[0]
         similarity = float(np.dot(before, after))
         if similarity < 0.9999:
@@ -316,10 +340,16 @@ class SentenceTransformerEmbeddingService:
         self._get_text_model()
         self._get_visual_model()
 
-    @staticmethod
-    def _encode(model: Any, inputs: list[Any]) -> list[list[float]]:
+    def release_text_model(self) -> None:
+        """Free the text encoder (~2.3 GB); it is loaded again on next use."""
         with model_slot():
-            embeddings = model.encode(inputs, normalize_embeddings=True)
+            self._text_model = None
+            gc.collect()
+
+    @staticmethod
+    def _encode(model: Any, inputs: list[Any], batch_size: int = 32) -> list[list[float]]:
+        with model_slot():
+            embeddings = model.encode(inputs, normalize_embeddings=True, batch_size=batch_size)
         return [emb.tolist() for emb in embeddings]
 
     def embed_text(self, texts: list[str]) -> list[list[float]]:
@@ -341,7 +371,7 @@ class SentenceTransformerEmbeddingService:
         for b in images_bytes:
             with Image.open(BytesIO(b)) as img:
                 images.append(img.convert("RGB"))
-        return self._validate_and_normalize(self._encode(model, images))
+        return self._validate_and_normalize(self._encode(model, images, IMAGE_BATCH_SIZE))
 
     def embed_text_for_visual(self, texts: list[str]) -> list[list[float]]:
         """Encode text query in Jina CLIP v2 shared space using its text encoder."""

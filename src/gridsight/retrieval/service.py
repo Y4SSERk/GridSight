@@ -35,8 +35,19 @@ if TYPE_CHECKING:
 # Channel weights for Reciprocal Rank Fusion.
 W_LEXICAL, W_DENSE, W_EXACT, W_TEXT_VISUAL, W_IMAGE = 1.0, 1.0, 1.5, 0.8, 1.2
 RRF_K = 60
+# Figures offered as possible matches for the photos of a question, shared between them. Among
+# the fact-sheet photos, the closest other photo shows the same defect 1 time in 3 only.
+PHOTO_CANDIDATES = 3
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="retrieval")
+
+
+def _distinct_captions(figures: list[RetrievedElement]) -> list[RetrievedElement]:
+    """The first figure of each caption: photos of one row share it and add no other lead."""
+    first: dict[str, RetrievedElement] = {}
+    for el in figures:
+        first.setdefault(el.content_text.split(": ", 1)[-1], el)
+    return list(first.values())
 
 
 @dataclass(frozen=True)
@@ -138,30 +149,44 @@ class RetrievalService:
         if sc.is_empty:
             return []
 
-        fused, exact = self._fuse(
+        fused, exact, matches = self._fuse(
             query, images, include_visual, sc, access_groups, limit_per_channel
         )
         if not fused:
             return []
 
         if not has_text:
-            return fused[:top_k_rerank]
+            return self._photo_matches_first(matches, fused, top_k_rerank)
 
         raise_if_cancelled()  # the rerank is the slow step: skip it for a stopped request
         with timed("rerank"):
             judged = judge_query or query
             reranked = self.reranker.rerank(query=judged, candidates=fused, top_k=top_k_rerank)
-        # With uploaded photos, keep the best visual match visible even if text rerank drops it.
-        if images and not any(el.minio_asset_key for el in reranked):
-            top_visual = next((el for el in fused if el.minio_asset_key), None)
-            if top_visual is not None:
-                reranked = [*reranked[: max(0, top_k_rerank - 1)], top_visual]
+        if images:
+            reranked = self._photo_matches_first(matches, reranked, top_k_rerank)
 
         if not images and not exact and not self._has_grounding(judged, reranked):
             return []  # abstain: evidence shares no code and too few query terms
         if not images and not exact and self._below_relevance_floor(reranked):
             return []  # abstain: even the best passage is judged irrelevant by the reranker
         return reranked
+
+    @staticmethod
+    def _photo_matches_first(
+        matches: list[RetrievedElement], elements: list[RetrievedElement], limit: int
+    ) -> list[RetrievedElement]:
+        """Lead with the figures closest to the photos, marked as such.
+
+        The text rerank cannot judge them: for "What is this defect?" it ranked the very figure
+        the photo shows last, and the answer said that nothing matched.
+        """
+        scored = {(el.revision_id, el.element_id): el for el in elements}
+        first = {}
+        for el in matches:
+            key = (el.revision_id, el.element_id)
+            first[key] = scored.get(key, el).model_copy(update={"photo_match": True})
+        rest = [el for key, el in scored.items() if key not in first]
+        return [*first.values(), *rest][:limit]
 
     def fused_candidates(
         self,
@@ -176,7 +201,7 @@ class RetrievalService:
         """
         if not access_groups or not query.strip() or scope.is_empty:
             return []
-        fused, _ = self._fuse(query, [], False, scope, access_groups, limit_per_channel)
+        fused, _, _ = self._fuse(query, [], False, scope, access_groups, limit_per_channel)
         return fused
 
     def _fuse(
@@ -187,8 +212,11 @@ class RetrievalService:
         sc: RetrievalScope,
         access_groups: list[str],
         limit_per_channel: int,
-    ) -> tuple[list[RetrievedElement], list[RetrievedElement]]:
-        """Embed, search every channel, fuse (RRF) and revalidate; returns (fused, exact hits)."""
+    ) -> tuple[list[RetrievedElement], list[RetrievedElement], list[RetrievedElement]]:
+        """Embed, search every channel, fuse (RRF) and revalidate.
+
+        Returns (fused, exact hits, the figures most similar to the photos).
+        """
         has_text = bool(query and query.strip())
         n = limit_per_channel
         groups = access_groups
@@ -235,7 +263,7 @@ class RetrievalService:
             exact = channels[2][1] if has_text else []
             non_empty = [(w, c) for w, c in channels if c]
             if not non_empty:
-                return [], exact
+                return [], exact, []
 
             fused = reciprocal_rank_fusion(
                 ranked_lists=[c for _, c in non_empty],
@@ -244,7 +272,15 @@ class RetrievalService:
                 limit=self._rerank_candidates(n),
             )
             fused = self.postgres.revalidate_elements(fused, sc.revision_ids, access_groups)
-        return fused, exact
+            per_photo = max(1, PHOTO_CANDIDATES // max(1, len(image_vecs)))
+            closest = [
+                el
+                for _, found in channels[len(channels) - len(image_vecs) :]
+                for el in _distinct_captions(found)[:per_photo]
+            ]
+            if closest:
+                closest = self.postgres.revalidate_elements(closest, sc.revision_ids, access_groups)
+        return fused, exact, closest
 
     def _rerank_candidates(self, per_channel: int) -> int:
         """Fused candidates passed to the cross-encoder: its cost grows linearly with them."""

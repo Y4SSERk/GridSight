@@ -43,6 +43,8 @@ def configure_logging(level: str = "INFO", as_json: bool = False) -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level.upper())
+    # At INFO this library also draws progress bars, which cut through the log lines.
+    logging.getLogger("sentence_transformers").setLevel(logging.WARNING)
 
 
 _BUCKETS = (0.1, 0.5, 1, 2, 5, 10, 30, 60, 120)
