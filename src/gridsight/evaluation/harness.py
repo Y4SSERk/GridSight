@@ -24,6 +24,7 @@ from gridsight.orchestration.model_chain import MODEL_PROVIDERS
 from gridsight.text_utils import strip_accents
 
 if TYPE_CHECKING:
+    from gridsight.config import Settings
     from gridsight.orchestration.graph import WorkflowOrchestrator
     from gridsight.retrieval.service import RetrievalService
 
@@ -264,17 +265,47 @@ def run_evaluation(
         duration_seconds=time.perf_counter() - start,
     )
     if log_to_mlflow:
-        _log_mlflow(report, settings.mlflow_tracking_uri)
+        _log_mlflow(report, settings, end_to_end=orchestrator is not None)
     return report
 
 
-def _log_mlflow(report: EvaluationReport, tracking_uri: str) -> None:
+def _log_mlflow(report: EvaluationReport, settings: Settings, *, end_to_end: bool) -> None:
+    """One run: the models as parameters, the scores as metrics, and one table row per case."""
     import mlflow
 
-    mlflow.set_tracking_uri(tracking_uri)
+    from gridsight.retrieval.reranker import active_reranker_name
+
+    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
     mlflow.set_experiment("gridsight-evaluation")
     summary = report.summary()
-    with mlflow.start_run(run_name=f"eval-{report.dataset}"):
-        mlflow.log_params({"dataset": report.dataset, "models": report.models})
+    reranker = active_reranker_name(settings)
+    mode = "end-to-end" if end_to_end else "retrieval-only"
+    with mlflow.start_run(run_name=f"{mode} | {Path(reranker).name}"):
+        mlflow.log_params(
+            {
+                "dataset": report.dataset,
+                "mode": mode,
+                "text_embedding": settings.text_embedding_model,
+                "visual_embedding": settings.visual_embedding_model,
+                "reranker": reranker,
+                "relevance_floor": settings.retrieval_min_relevance,
+                "llm_chain": settings.llm_chain if end_to_end else "none",
+            }
+        )
         mlflow.log_metrics({k: float(v) for k, v in summary.items() if isinstance(v, int | float)})
         mlflow.log_dict(summary, "evaluation_summary.json")
+        mlflow.log_table(_case_table(report), "cases.json")
+
+
+def _case_table(report: EvaluationReport) -> dict[str, list[Any]]:
+    """Per-case results by column; a score that was not measured stays empty, never 0."""
+    scores = sorted({name for r in report.results for name in r.metrics})
+    return {
+        "id": [r.case_id for r in report.results],
+        "kind": [r.kind for r in report.results],
+        "category": [r.category for r in report.results],
+        "passed": [r.passed for r in report.results],
+        **{name: [r.metrics.get(name) for r in report.results] for name in scores},
+        "provider": [r.provider for r in report.results],
+        "reason": [r.reason for r in report.results],
+    }

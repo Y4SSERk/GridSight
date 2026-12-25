@@ -13,7 +13,14 @@ from langsmith import utils as ls_utils
 from pydantic import ValidationError
 
 from gridsight.config import Settings
-from gridsight.tracing import REDACTED, Tracer, build_client, redact
+from gridsight.tracing import (
+    REDACTED,
+    LangSmithCheckError,
+    Tracer,
+    build_client,
+    check_connection,
+    redact,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -171,3 +178,45 @@ def test_model_call_is_traced_as_an_llm_run_without_the_client(
     assert llm_runs and llm_runs[0]["run_type"] == "llm"
     assert "client" not in llm_runs[0]["inputs"]
     assert "UNTRUSTED_DOCUMENT_DATA" in llm_runs[0]["inputs"]["system_prompt"]
+
+
+# ------------------------------------------------------------------ gridsight check-langsmith
+
+
+def test_check_connection_returns_the_project_url_once_the_trace_can_be_read_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("gridsight.tracing.time.sleep", lambda _s: None)
+    client = MagicMock()
+    client.list_projects.return_value = iter([])
+    client.read_run.side_effect = [ls_utils.LangSmithNotFoundError("not indexed yet"), "run"]
+    client.read_project.return_value.url = "https://smith.example/p/1"
+
+    url = check_connection(_traced_settings(langsmith_project="p"), client=client)
+
+    assert url == "https://smith.example/p/1"
+    sent = client.create_run.call_args.kwargs
+    assert sent["project_name"] == "p"
+    client.read_run.assert_called_with(sent["id"])
+
+
+def test_check_connection_names_the_region_when_the_key_is_refused() -> None:
+    client = MagicMock()
+    client.list_projects.side_effect = ls_utils.LangSmithError("403 Forbidden")
+    with pytest.raises(LangSmithCheckError, match="LANGSMITH_ENDPOINT") as error:
+        check_connection(_traced_settings(), client=client)
+    assert "lsv2-test-key" not in str(error.value)
+    client.create_run.assert_not_called()
+
+
+def test_check_connection_fails_when_the_trace_never_appears() -> None:
+    client = MagicMock()
+    client.list_projects.return_value = iter([])
+    client.read_run.side_effect = ls_utils.LangSmithNotFoundError("missing")
+    with pytest.raises(LangSmithCheckError, match="did not appear"):
+        check_connection(_traced_settings(), client=client, wait_seconds=0)
+
+
+def test_check_connection_needs_a_key() -> None:
+    with pytest.raises(LangSmithCheckError, match="LANGSMITH_API_KEY is empty"):
+        check_connection(Settings(langsmith_tracing=False, langsmith_api_key=""))

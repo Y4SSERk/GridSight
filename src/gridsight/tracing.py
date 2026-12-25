@@ -13,12 +13,16 @@ secret-named fields, and the bytes of uploaded photos (replaced by their size).
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from langsmith import Client
 from langsmith.run_helpers import tracing_context
+from langsmith.utils import LangSmithError
 
 if TYPE_CHECKING:
     from gridsight.config import Settings
@@ -89,3 +93,50 @@ class Tracer:
             metadata=redact(metadata),
         ):
             yield
+
+
+class LangSmithCheckError(RuntimeError):
+    """LangSmith refused the key, or the test trace never appeared."""
+
+
+def check_connection(
+    settings: Settings, client: Client | None = None, wait_seconds: float = 45.0
+) -> str:
+    """Send one harmless test trace, read it back, and return the project's URL."""
+    if client is None and not settings.langsmith_api_key:
+        raise LangSmithCheckError("LANGSMITH_API_KEY is empty: paste your key in .env")
+    client = client or build_client(settings)
+    try:
+        next(iter(client.list_projects(limit=1)), None)
+    except LangSmithError as exc:
+        raise LangSmithCheckError(
+            f"{settings.langsmith_endpoint} refused the key. A key works only in the region of "
+            "its account (US, EU, APAC, AWS): set LANGSMITH_ENDPOINT to the API address of "
+            "that region, e.g. https://aws.api.smith.langchain.com"
+        ) from exc
+    run_id, now = uuid4(), datetime.now(UTC)
+    client.create_run(
+        name="gridsight_connection_check",
+        inputs={"check": "sent by `gridsight check-langsmith`"},
+        outputs={"ok": True},
+        run_type="chain",
+        project_name=settings.langsmith_project,
+        id=run_id,
+        start_time=now,
+        end_time=now,
+        tags=["gridsight", "connection-check"],
+    )
+    client.flush()
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            client.read_run(run_id)
+            break
+        except LangSmithError as exc:  # not indexed yet
+            if time.monotonic() >= deadline:
+                raise LangSmithCheckError(
+                    f"the key is accepted, but the test trace {run_id} did not appear "
+                    f"within {wait_seconds:.0f} s"
+                ) from exc
+            time.sleep(2)
+    return client.read_project(project_name=settings.langsmith_project).url or ""

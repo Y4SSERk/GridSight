@@ -14,6 +14,8 @@
     uv run gridsight kaggle-bundle --data data/finetuning/rerank_v1    # LoRA training on Kaggle
     uv run gridsight train-reranker-lora --data data/finetuning/rerank_v1 [--limit-groups 100]
     uv run gridsight import-reranker-adapter --adapter run.zip --data data/finetuning/rerank_v1
+    uv run gridsight log-reranker-report              # Kaggle training curves into MLflow
+    uv run gridsight check-langsmith                  # test trace, sent and read back
     uv run gridsight db-app-role                      # least-privilege role POSTGRES_APP_USER
     uv run gridsight purge                            # retention policy (schedule nightly)
     uv run gridsight mcp                              # MCP server over stdio
@@ -238,6 +240,31 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         if failures:
             return 1
         print("Quality gate passed: every metric meets its target.", file=sys.stderr)
+    return 0
+
+
+def _cmd_log_reranker_report(args: argparse.Namespace) -> int:
+    from gridsight.config import get_settings
+    from gridsight.experiment.tracking import log_adapter_report
+
+    report = json.loads(Path(args.report).read_text(encoding="utf-8"))
+    _require_mlflow()
+    print(f"Logged as MLflow run {log_adapter_report(report, get_settings().mlflow_tracking_uri)}")
+    return 0
+
+
+def _cmd_check_langsmith(_: argparse.Namespace) -> int:
+    from gridsight.config import get_settings
+    from gridsight.tracing import LangSmithCheckError, check_connection
+
+    settings = get_settings()
+    try:
+        url = check_connection(settings)
+    except LangSmithCheckError as exc:
+        raise SystemExit(f"error: {exc}") from None
+    print(f"LangSmith works: test trace received in project '{settings.langsmith_project}'.\n{url}")
+    if not settings.langsmith_tracing:
+        print("Questions are not traced yet: set LANGSMITH_TRACING=true and recreate the API.")
     return 0
 
 
@@ -553,6 +580,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Human-written questions it must not regress on, or 'none'",
     )
     p.set_defaults(func=_cmd_import_reranker_adapter)
+
+    p = sub.add_parser(
+        "log-reranker-report", help="Log an imported adapter's training report to MLflow"
+    )
+    p.add_argument("--report", default="models/reranker-finetuned.report.json")
+    p.set_defaults(func=_cmd_log_reranker_report)
+
+    p = sub.add_parser("check-langsmith", help="Send a test trace to LangSmith and read it back")
+    p.set_defaults(func=_cmd_check_langsmith)
 
     p = sub.add_parser("purge", help="Apply the retention policy (run periodically)")
     p.set_defaults(func=_cmd_purge)
