@@ -246,7 +246,6 @@ services:
   #   docker compose --profile experiment run --rm evaluate                   (no LLM call)
   #   docker compose --profile experiment run --rm evaluate --check-targets   (+ LLM answers)
   # Loads the same models as the API: stop the API meanwhile on a machine with 16 GB.
-  # MLflow's client is not in the image (experiment extra): installed into /tmp for this run.
   # ---------------------------------------------------------------------------
   evaluate:
     profiles: ["experiment"]
@@ -255,7 +254,7 @@ services:
     cap_drop: [ALL]
     read_only: true
     tmpfs:
-      - /tmp:size=1g
+      - /tmp:size=64m
     depends_on:
       postgres:
         condition: service_healthy
@@ -278,17 +277,10 @@ services:
       - ${HF_CACHE_DIR:-hfcache}:/home/gridsight/.cache/huggingface
       - ../models:/app/models:ro
       - ../data/evaluation:/app/data/evaluation:ro
-    # Version as in uv.lock. /tmp/extra goes last on the path: the image's own packages win.
-    entrypoint:
-      - sh
-      - -c
-      - >-
-        /usr/local/bin/python -m pip install --quiet --no-cache-dir
-        --disable-pip-version-check --target /tmp/extra mlflow-skinny==3.18.0
-        && exec python -c "import sys; sys.path.append('/tmp/extra');
-        from gridsight.cli import main; sys.exit(main(['evaluate', '--mlflow', *sys.argv[1:]]))" "$$@"
-      - evaluate
+    entrypoint: ["gridsight", "evaluate", "--mlflow"]
     command: ["--retrieval-only"]
+    healthcheck:
+      disable: true   # the image's check is the API's
     memswap_limit: ${API_MEMORY_LIMIT:-6G}
     deploy:
       resources:

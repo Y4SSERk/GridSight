@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  IMAGE: ghcr.io/y4sserk/gridsight
+  IMAGE: ghcr.io/y4sserk/gridsight-app
 
 jobs:
   image:
@@ -49,7 +49,7 @@ jobs:
       contents: read
       packages: read
     env:
-      GRIDSIGHT_IMAGE: ghcr.io/y4sserk/gridsight:sha-${{ github.sha }}
+      GRIDSIGHT_IMAGE: ghcr.io/y4sserk/gridsight-app:sha-${{ github.sha }}
       COMPOSE: docker compose --env-file .env -f docker/docker-compose.yml --profile app --profile share
       # The API's limits leave room on the 16 GB runner for the local LLM and the ingestion.
       QUESTION: How many kelvin above its neighbours must a hot cell be before the module is replaced?

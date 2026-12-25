@@ -9,10 +9,10 @@ COPY --from=ghcr.io/astral-sh/uv:0.9@sha256:538e0b39736e7feae937a65983e49d2ab75e
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-dev --extra ui --no-install-project
+RUN uv sync --frozen --no-dev --extra ui --extra tracking --no-install-project
 COPY src ./src
 COPY alembic.ini ./
-RUN uv sync --frozen --no-dev --extra ui
+RUN uv sync --frozen --no-dev --extra ui --extra tracking
 
 FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 # Tesseract OCR (English) for scanned manual pages, used through PyMuPDF.

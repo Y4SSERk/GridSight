@@ -24,7 +24,11 @@ def mlflow_is_running(tracking_uri: str, timeout: float = 2.0) -> bool:
 
 
 def require_mlflow(tracking_uri: str) -> None:
-    """Fail fast (before any long run) when MLflow logging is requested but MLflow is down."""
+    """Fail fast (before any long run) when MLflow is requested but its client or server is not."""
+    try:
+        import mlflow  # noqa: F401 - a broken client must not surface after the run
+    except ImportError as exc:
+        raise RuntimeError(f"the MLflow client cannot be loaded: {exc}") from exc
     if not mlflow_is_running(tracking_uri):
         raise RuntimeError(
             f"MLflow is not running at {tracking_uri}. It starts only on demand: "

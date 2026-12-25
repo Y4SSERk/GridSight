@@ -442,7 +442,7 @@ lower it; check `gridsight evaluate` before relying on a lower value.
 
 GitHub builds the image, deploys the whole stack from it on a clean machine, asks it questions
 there (locally and through a public link), and publishes it only if every check passes
-(`.github/workflows/publish.yml`): `ghcr.io/y4sserk/gridsight:latest` from `main`, `:edge` from
+(`.github/workflows/publish.yml`): `ghcr.io/y4sserk/gridsight-app:latest` from `main`, `:edge` from
 the working branch, `:vX` from a tag.
 
 The models need about 4.8 GB of RAM: plan a machine with 8 GB or more and 20 GB of disk. GitHub
@@ -453,7 +453,7 @@ Pages and Streamlit Community Cloud cannot run it (no containers; too little mem
 ```
 git clone https://github.com/Y4SSERk/GridSight.git && cd GridSight
 python3 docker/make_env.py                       # .env with fresh random secrets
-# in .env: GRIDSIGHT_IMAGE=ghcr.io/y4sserk/gridsight:latest
+# in .env: GRIDSIGHT_IMAGE=ghcr.io/y4sserk/gridsight-app:latest
 #          PROXY_BIND_ADDRESS=0.0.0.0, GRIDSIGHT_SITE_ADDRESS=your.domain, GROQ_API_KEY, LLM_CHAIN
 docker compose --env-file .env -f docker/docker-compose.yml --profile app up -d --no-build
 ```

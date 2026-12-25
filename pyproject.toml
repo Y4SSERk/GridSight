@@ -49,6 +49,10 @@ dependencies = [
 
 [project.optional-dependencies]
 ui = ["streamlit>=1.38,<2", "httpx>=0.27,<1"]
+# MLflow client only (no server, no UI): lets the image log its evaluations.
+tracking = [
+    "mlflow-skinny>=2.17,<4",
+]
 experiment = [
     "mlflow>=2.17,<4",
     "pyarrow>=26.0.0,<27",
