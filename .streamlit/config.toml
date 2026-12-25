@@ -18,6 +18,12 @@ secondaryBackgroundColor = "#111312"
 
 [server]
 headless = true
+enableCORS = true
+enableXsrfProtection = true
+
+[client]
+# No "Deploy" button or developer menu for the people using the app.
+toolbarMode = "viewer"
 
 [browser]
 # Shown in the startup log as the UI's address. Set explicitly, so that Streamlit does not look
@@ -25,5 +31,3 @@ headless = true
 serverAddress = "localhost"
 # No usage statistics sent to Streamlit.
 gatherUsageStats = false
-enableCORS = true
-enableXsrfProtection = true

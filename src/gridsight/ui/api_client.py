@@ -80,13 +80,15 @@ class ApiClient:
             detail = resp.text
         return str(detail)
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+    def _request(
+        self, method: str, path: str, timeout: httpx.Timeout | None = None, **kwargs: Any
+    ) -> httpx.Response:
         try:
             resp = _http().request(
                 method,
                 f"{self.base_url}{path}",
                 headers=self._headers(),
-                timeout=self.timeout,
+                timeout=timeout or self.timeout,
                 **kwargs,
             )
         except httpx.HTTPError as exc:

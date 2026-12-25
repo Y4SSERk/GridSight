@@ -88,6 +88,7 @@ def _app(perms: list[str] | None = None) -> Iterator[tuple[AppTest, MagicMock]]:
         ],
         "bucket": "b",
         "bucket_exists": True,
+        "answer_providers": ["groq", "ollama"],
     }
     # The entry script re-imports names on every run; helpers look them up at their origin.
     with (
@@ -355,3 +356,16 @@ def test_recording_is_transcribed_into_the_composer_for_checking(failure: bool) 
     else:
         assert state["composer_transcript"] == "Why does string 3 trips at noon"
         assert "1 photo(s) will go with it" in state["composer_hint"]
+
+
+@pytest.mark.parametrize(
+    ("providers", "shown"),
+    [(["groq", "ollama"], "cloud model · Groq"), (["ollama"], "local model · Ollama"), (None, "")],
+)
+def test_composer_names_where_questions_go(providers: list[str] | None, shown: str) -> None:
+    """The label used to say "local model" while questions went to a cloud provider."""
+    from gridsight.ui import chat
+
+    label = chat._model_label(providers)
+    assert shown in label
+    assert bool(label) == bool(shown)

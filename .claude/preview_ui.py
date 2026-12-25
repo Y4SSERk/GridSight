@@ -1,6 +1,7 @@
 """Visual preview of the GridSight UI with sample data (no API, no login). Not part of the app."""
 
 import runpy
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -64,6 +65,7 @@ api.platform_status.return_value = {
     ],
     "bucket": "gridsight-documents",
     "bucket_exists": True,
+    "answer_providers": ["groq", "ollama"],
 }
 api.ask_stream.side_effect = lambda *a, **k: iter([{"type": "draft"}, FINAL])
 api.history.return_value = [
@@ -96,4 +98,6 @@ if not isinstance(_api_client.ApiClient, MagicMock):
     patch("gridsight.experiment.tracking.mlflow_is_running", return_value=False).start()
 _api_client.ApiClient.return_value = api  # this run's mock (reset on every full rerun)
 
-runpy.run_path(r"C:\Users\yasse\Desktop\gridsight\src\gridsight\ui\app.py", run_name="__main__")
+runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / "src/gridsight/ui/app.py"), run_name="__main__"
+)

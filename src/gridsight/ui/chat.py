@@ -324,6 +324,15 @@ def _greeting(user: Principal, equipment_id: str) -> None:
                 )
 
 
+def _model_label(providers: list[str] | None) -> str:
+    """Who writes the answers: people must know when a question leaves for a cloud provider."""
+    if not providers:
+        return ""
+    first = providers[0]
+    label = "local model · Ollama" if first == "ollama" else f"cloud model · {first.capitalize()}"
+    return f'<div class="md-model">{c.dot("g")}{c.esc(label)}</div>'
+
+
 def _context_bar(user: Principal) -> str:
     status = c.platform_status() or {}
     docs = [d for d in status.get("documents", []) if d.get("revision_id")]
@@ -349,10 +358,7 @@ def _context_bar(user: Principal) -> str:
                 st.caption("No active manual is readable with your access groups.")
             st.caption("The assistant reads every active manual your access groups allow.")
         with cols[2]:
-            st.markdown(
-                f'<div class="md-model">{c.dot("g")}local model · Ollama</div>',
-                unsafe_allow_html=True,
-            )
+            st.markdown(_model_label(status.get("answer_providers")), unsafe_allow_html=True)
     error = st.session_state.get("composer_error")
     if error:
         c.card("neutral", "Not sent", c.esc(error))

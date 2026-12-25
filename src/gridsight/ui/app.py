@@ -114,7 +114,7 @@ def _account_popover() -> None:
         return
     # Claude-style account row: escaped markup (avatar, name, role, chevron) with the popover
     # button laid invisibly over it (CSS), so the whole row opens the account menu.
-    # Letters only ("y.khattach" -> "YK", "tech-01" -> "T"): a digit initial reads as a letter.
+    # Letters only ("a.martin" -> "AM", "tech-01" -> "T"): a digit initial reads as a letter.
     words = re.findall(r"[^\W\d_]+", user.username)
     initials = "".join(w[0] for w in words[:2]).upper() or user.username[:1].upper()
     st.markdown(
@@ -253,11 +253,6 @@ def main() -> None:
         initial_sidebar_state="expanded",
     )
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
-    if c.principal() is None:
-        render_login()
-        return
-
-    st.logo(str(c.UI_DIR / "static" / "logo.svg"), icon_image=str(c.UI_DIR / "static" / "mark.svg"))
     assistant = st.Page(
         c.UI_DIR / "views" / "assistant.py",
         title="Assistant",
@@ -276,7 +271,19 @@ def main() -> None:
             c.UI_DIR / "views" / "platform.py", title="Platform", icon=":material/monitor_heart:"
         ),
     ]
-    page = st.navigation(pages, position="sidebar")
+    signed_in = c.principal() is not None
+    # Declared on the sign-in page too: otherwise the menu stays on screen after "Log out", and
+    # an address such as /tickets is lost at sign-in.
+    page = st.navigation(pages, position="sidebar" if signed_in else "hidden")
+    if not signed_in:
+        # After "Log out" the sidebar would stay open and empty beside the sign-in form.
+        st.markdown(
+            '<style>[data-testid="stSidebar"] { display: none; }</style>', unsafe_allow_html=True
+        )
+        render_login()
+        return
+
+    st.logo(str(c.UI_DIR / "static" / "logo.svg"), icon_image=str(c.UI_DIR / "static" / "mark.svg"))
     jobs.collect()  # answers finished in the background go to their conversations first
     render_sidebar(assistant, on_assistant=page.url_path == assistant.url_path)
     page.run()
