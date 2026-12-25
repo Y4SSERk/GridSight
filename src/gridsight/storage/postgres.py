@@ -33,6 +33,11 @@ _SAFE_CODE = re.compile(r"^[A-Z0-9_-]{1,40}$")
 
 EXCLUDED_TECH_IDENTIFIERS = frozenset({"IEA-PVPS"})
 
+# Text-search configuration for `elements.content_tsvector`, matching the knowledge base's
+# language (the IEA-PVPS corpus is English). The stored vectors were built with it: change it
+# only together with a migration that rebuilds them (see migration 005).
+FTS_CONFIG = "english"
+
 
 class RevisionConflictError(ValueError):
     """Raised when ingestion would overwrite an already-active revision with different content."""
@@ -138,7 +143,8 @@ class PostgresStorageAdapter:
         """Resolve active revisions in ONE query, keyed by revision UUID.
 
         Optionally restricted to specific documents and to documents visible to access_groups.
-        Each value holds document_id, revision label and the embedding model that produced its vectors.
+        Each value holds document_id, revision label and the embedding model that produced its
+        vectors.
         """
         clauses = ["TRUE"]
         params: dict[str, Any] = {}
@@ -148,6 +154,8 @@ class PostgresStorageAdapter:
         if access_groups is not None:
             clauses.append("d.access_groups && :groups")
             params["groups"] = access_groups
+        # Only constants are interpolated into this SQL (fixed clauses / column list); every
+        # value is a bound parameter. Reviewed: bandit B608 / ruff S608 are false positives.
         stmt = text(
             f"""
             SELECT dr.id, dr.document_id, dr.revision,
@@ -155,7 +163,7 @@ class PostgresStorageAdapter:
             FROM documents d
             JOIN document_revisions dr ON dr.id = d.active_revision_id
             WHERE {" AND ".join(clauses)}
-            """
+            """  # noqa: S608  # nosec B608
         )
         if access_groups is not None:
             stmt = stmt.bindparams(bindparam("groups", type_=ARRAY(String)))
@@ -319,12 +327,16 @@ class PostgresStorageAdapter:
                 :revision_id, :element_id, :element_type, :page_number,
                 :content_text, :structured_data, :content_hash_sha256,
                 :minio_asset_key, :qdrant_point_id, :access_groups, :equipment_type,
-                to_tsvector('french', coalesce(:content_text, ''))
+                to_tsvector(CAST(:fts_config AS regconfig), coalesce(:content_text, ''))
             )
             """
         )
         rows = [
-            {**e, "structured_data": json.dumps(e.get("structured_data") or {})}
+            {
+                **e,
+                "structured_data": json.dumps(e.get("structured_data") or {}),
+                "fts_config": FTS_CONFIG,
+            }
             for e in elements_data
         ]
         with self.engine.begin() as conn:
@@ -443,6 +455,28 @@ class PostgresStorageAdapter:
             rows = conn.execute(stmt, {"rev_ids": rev_ids, "ids": upper_ids}).mappings().all()
             return [dict(r) for r in rows]
 
+    def find_asset_key(
+        self, revision_ids: list[UUID], element_id: str, access_groups: list[str]
+    ) -> str | None:
+        """MinIO key of an element's figure, if it is in these revisions and visible to the groups."""
+        if not revision_ids or not access_groups:
+            return None
+        stmt = text(
+            """
+            SELECT minio_asset_key FROM elements
+            WHERE revision_id = ANY(:rev_ids) AND element_id = :eid
+              AND access_groups && :groups AND minio_asset_key IS NOT NULL
+            """
+        ).bindparams(
+            bindparam("rev_ids", type_=ARRAY(PG_UUID(as_uuid=True))),
+            bindparam("groups", type_=ARRAY(String)),
+        )
+        with self.engine.connect() as conn:
+            key = conn.execute(
+                stmt, {"rev_ids": revision_ids, "eid": element_id, "groups": access_groups}
+            ).scalar()
+        return str(key) if key else None
+
     # ------------------------------------------------------------------ search
 
     def search_lexical(
@@ -452,10 +486,12 @@ class PostgresStorageAdapter:
         access_groups: list[str],
         limit: int = 10,
     ) -> list[RetrievedElement]:
-        """French full-text search (stemmed terms OR-ed, ranked by ts_rank) over active revisions."""
+        """Full-text search (stemmed terms OR-ed, ranked by ts_rank) over active revisions."""
         if not access_groups or not query.strip() or not revision_ids:
             return []
 
+        # Only constants are interpolated into this SQL (fixed clauses / column list); every
+        # value is a bound parameter. Reviewed: bandit B608 / ruff S608 are false positives.
         stmt = text(
             f"""
             SELECT {_ELEMENT_COLUMNS},
@@ -464,21 +500,27 @@ class PostgresStorageAdapter:
             JOIN document_revisions dr ON dr.id = e.revision_id
             -- OR semantics: any stemmed query term matches; ts_rank rewards rows matching more.
             CROSS JOIN LATERAL (
-                SELECT NULLIF(replace(plainto_tsquery('french', :query)::text, '&', '|'), '')
-                       ::tsquery AS tsq
+                SELECT NULLIF(
+                           replace(
+                               plainto_tsquery(CAST(:fts_config AS regconfig), :query)::text,
+                               '&', '|'
+                           ),
+                           ''
+                       )::tsquery AS tsq
             ) q
             WHERE e.revision_id = ANY(:rev_ids)
               AND e.access_groups && :access_groups
               AND e.content_tsvector @@ q.tsq
             ORDER BY rank_score DESC, e.page_number, e.element_id
             LIMIT :limit
-            """
+            """  # noqa: S608  # nosec B608
         ).bindparams(
             bindparam("access_groups", type_=ARRAY(String)),
             bindparam("rev_ids", type_=ARRAY(PG_UUID(as_uuid=True))),
         )
         params = {
             "query": query,
+            "fts_config": FTS_CONFIG,
             "rev_ids": revision_ids,
             "access_groups": access_groups,
             "limit": limit,
@@ -504,6 +546,8 @@ class PostgresStorageAdapter:
             return []
         regex_pattern = "[[:<:]](" + "|".join(codes) + ")[[:>:]]"
 
+        # Only constants are interpolated into this SQL (fixed clauses / column list); every
+        # value is a bound parameter. Reviewed: bandit B608 / ruff S608 are false positives.
         stmt = text(
             f"""
             SELECT {_ELEMENT_COLUMNS},
@@ -523,7 +567,7 @@ class PostgresStorageAdapter:
               )
             ORDER BY match_score DESC, e.page_number, e.element_id
             LIMIT :limit
-            """
+            """  # noqa: S608  # nosec B608
         ).bindparams(
             bindparam("access_groups", type_=ARRAY(String)),
             bindparam("rev_ids", type_=ARRAY(PG_UUID(as_uuid=True))),

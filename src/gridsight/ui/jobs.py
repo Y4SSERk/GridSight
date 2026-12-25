@@ -159,7 +159,7 @@ def collect() -> bool:
             continue
         del jobs()[conv_id]
         if job.error_status == 401:
-            c._show_api_error(ApiError(401, job.error), "The assistant could not answer")
+            c.show_api_error(ApiError(401, job.error), "The assistant could not answer")
         stopped = job.stopped or (job.stopping and job.result is None)
         result = None if stopped else job.result
         error = "" if stopped else job.error

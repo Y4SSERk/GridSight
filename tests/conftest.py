@@ -127,9 +127,10 @@ def model_doubles() -> Iterator[None]:
     if USE_REAL_RUNTIME:
         yield
         return
-    from tests.doubles import HashEmbedder, LexicalReranker, QuotingModel
+    from tests.doubles import HashEmbedder, LexicalReranker, QuotingModel, ScriptedTranscriber
 
     embedder, reranker, model = HashEmbedder(), LexicalReranker(), QuotingModel()
+    transcriber = ScriptedTranscriber()
     with pytest.MonkeyPatch.context() as mp:
         for target in (
             "gridsight.retrieval.service.get_embedding_service",
@@ -138,4 +139,5 @@ def model_doubles() -> Iterator[None]:
             mp.setattr(target, lambda *a, **k: embedder)
         mp.setattr("gridsight.retrieval.service.get_reranker_service", lambda *a, **k: reranker)
         mp.setattr("gridsight.orchestration.graph.get_model_client", lambda *a, **k: model)
+        mp.setattr("gridsight.speech.get_speech_transcriber", lambda *a, **k: transcriber)
         yield

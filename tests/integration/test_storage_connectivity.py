@@ -190,10 +190,6 @@ class TestMinIOConnectivity:
         response.release_conn()
         assert downloaded == test_data
 
-        # Generate presigned URL (verifies the signing mechanism works)
-        url = minio_client.presigned_get_object(self.BUCKET, "test/connectivity.txt")
-        assert "gridsight-connectivity-test" in url
-
         # Cleanup
         minio_client.remove_object(self.BUCKET, "test/connectivity.txt")
         minio_client.remove_bucket(self.BUCKET)

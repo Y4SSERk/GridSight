@@ -20,8 +20,8 @@ def _rows(rows: list[dict]) -> list[dict]:
 
 def test_parse_citations_canonical():
     text = (
-        "Selon la documentation [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R02], "
-        "l'alarme AL-01 correspond à une panne de liaison string DC."
+        "According to the documentation [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R02], "
+        "alarm AL-01 matches a failure of the DC string link."
     )
     parsed = parse_citations(text)
     assert len(parsed) == 1
@@ -34,7 +34,7 @@ def test_parse_citations_canonical():
 
 
 def test_parse_citations_shorthand():
-    text = "Vérifier le commutateur selon le schéma [FIG-02] et la table [P05-TAB01-R01]."
+    text = "Check the switch against diagram [FIG-02] and table [P05-TAB01-R01]."
     parsed = parse_citations(text)
     assert len(parsed) == 2
     eids = {c.element_id for c in parsed}
@@ -50,7 +50,7 @@ def test_format_untrusted_context_structure():
         revision_id=uuid4(),
         document_id="PV-DOC-001",
         page_number=5,
-        content_text="Code: AL-01 | Signification: Chemin FC dégradé",
+        content_text="Code: AL-01 | Meaning: Insulation fault on the DC side",
         element_type=ElementType.TABLE_ROW,
         score=0.95,
         match_type=MatchType.RERANKED,
@@ -62,7 +62,7 @@ def test_format_untrusted_context_structure():
         revision_id=uuid4(),
         document_id="PV-DOC-001",
         page_number=3,
-        content_text="Schéma de câblage string DC MPIO",
+        content_text="String DC wiring diagram",
         element_type=ElementType.FIGURE,
         score=0.88,
         match_type=MatchType.VISUAL,
@@ -82,7 +82,7 @@ def test_format_untrusted_context_structure():
     assert "=== EVIDENCE #2 ===\nCITE_AS: [2]\nELEMENT_ID: FIG-02" in formatted
     assert "PAGE: 3" in formatted
     assert "ASSET_KEY: figures/PV-DOC-001/1.1/FIG-02.png" in formatted
-    assert "Chemin FC dégradé" in formatted
+    assert "Insulation fault on the DC side" in formatted
 
 
 def test_citation_verifier_detects_invalid_elements_and_page_mismatch():
@@ -101,7 +101,7 @@ def test_citation_verifier_detects_invalid_elements_and_page_mismatch():
                 {
                     "element_id": "P05-TAB01-R01",
                     "page_number": 5,
-                    "content_text": "Code AL-01 : Alerte orange sur chemin FC.",
+                    "content_text": "Code AL-01: amber alert on the DC string.",
                     "structured_data": {},
                 }
             ]
@@ -113,7 +113,7 @@ def test_citation_verifier_detects_invalid_elements_and_page_mismatch():
 
     # 1. Valid citation
     report_valid = verifier.verify_citations(
-        "Remplacement selon [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R01]."
+        "Replacement according to [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R01]."
     )
     assert report_valid.is_valid is True
     assert report_valid.valid_count == 1
@@ -121,7 +121,7 @@ def test_citation_verifier_detects_invalid_elements_and_page_mismatch():
 
     # 2. Page mismatch: citing page 2 instead of page 5
     report_page_err = verifier.verify_citations(
-        "Remplacement selon [DOC: PV-DOC-001 REV: 1.1 PAGE: 2 ELEM: P05-TAB01-R01]."
+        "Replacement according to [DOC: PV-DOC-001 REV: 1.1 PAGE: 2 ELEM: P05-TAB01-R01]."
     )
     assert report_page_err.is_valid is False
     assert report_page_err.results[0].status == "page_mismatch"
@@ -130,7 +130,7 @@ def test_citation_verifier_detects_invalid_elements_and_page_mismatch():
 
     # 3. Non-existent element
     report_not_found = verifier.verify_citations(
-        "Voir [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P99-FAKE-01]."
+        "See [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P99-FAKE-01]."
     )
     assert report_not_found.is_valid is False
     assert report_not_found.results[0].status == "element_not_found"
@@ -151,7 +151,7 @@ def test_citation_verifier_detects_unsupported_technical_code_claims():
                 {
                     "element_id": "P05-TAB01-R01",
                     "page_number": 5,
-                    "content_text": "Code AL-01 : dégradation du chemin string DC A.",
+                    "content_text": "Code AL-01: insulation fault on DC string A.",
                     "structured_data": {},
                 }
             ]
@@ -161,7 +161,7 @@ def test_citation_verifier_detects_unsupported_technical_code_claims():
         uuid4(): {"document_id": "PV-DOC-001", "revision": "1.1"}
     }
 
-    text = "Le code d'erreur AL-04 impose un arrêt [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R01]."
+    text = "Error code AL-04 requires a shutdown [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R01]."
     report = verifier.verify_citations(text)
     assert report.is_valid is False
     assert len(report.unsupported_claims) == 1

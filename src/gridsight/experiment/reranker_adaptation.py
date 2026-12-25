@@ -5,8 +5,9 @@
 The checkpoint is trained into a candidate directory and evaluated against the pretrained
 reranker on the held-out test split, through the real retrieval pipeline. It is promoted to
 `settings.finetuned_reranker_path` (which the API then loads) only if it clearly improves the
-top-5 ranking (see `promotion_decision`); otherwise it is deleted. Either way the measured comparison is written to
-`<finetuned_reranker_path>.report.json` and, optionally, logged to MLflow.
+top-5 ranking (see `promotion_decision`); otherwise it is deleted. Either way the measured
+comparison is written to `<finetuned_reranker_path>.report.json` and, optionally, logged to
+MLflow.
 """
 
 from __future__ import annotations
@@ -32,7 +33,18 @@ MAX_MRR10_LOSS = 0.01
 
 
 def promotion_decision(pretrained: Any, finetuned: Any) -> tuple[bool, str]:
-    """Promote only a clear top-5 ranking gain that does not degrade MRR@10."""
+    """Promote only a clear top-5 ranking gain that does not degrade MRR@10.
+
+    Never on a run where searches failed: the two conditions would then be compared on
+    different queries, and an outage could pass for a ranking difference.
+    """
+    failed = {
+        name: getattr(result, "failed_queries", 0)
+        for name, result in (("pretrained", pretrained), ("fine-tuned", finetuned))
+    }
+    if any(failed.values()):
+        counts = ", ".join(f"{name} {n}" for name, n in failed.items())
+        return False, f"failed searches ({counts}): fix the retrieval backend and re-run: discarded"
     gain = finetuned.ndcg_at_5 - pretrained.ndcg_at_5
     mrr_delta = finetuned.mrr_at_10 - pretrained.mrr_at_10
     promoted = gain >= MIN_NDCG5_GAIN and mrr_delta >= -MAX_MRR10_LOSS
@@ -42,6 +54,23 @@ def promotion_decision(pretrained: Any, finetuned: Any) -> tuple[bool, str]:
         f"{finetuned.mrr_at_10:.4f} ({mrr_delta:+.4f}, need >= -{MAX_MRR10_LOSS}): "
         + ("promoted" if promoted else "discarded")
     )
+
+
+def promote_or_discard(candidate: Path, final_dir: Path, promoted: bool) -> None:
+    """Move a promoted candidate to `final_dir` (which the API loads); delete it otherwise."""
+    if promoted:
+        shutil.rmtree(final_dir, ignore_errors=True)
+        candidate.rename(final_dir)
+    else:
+        shutil.rmtree(candidate, ignore_errors=True)
+
+
+def write_report(final_dir: Path, report: dict[str, Any]) -> Path:
+    """Write `<final_dir>.report.json` (kept whether or not the checkpoint was promoted)."""
+    final_dir.parent.mkdir(parents=True, exist_ok=True)
+    report_path = final_dir.with_name(f"{final_dir.name}.report.json")
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    return report_path
 
 
 def reference_ndcg(
@@ -132,11 +161,7 @@ def run_reranker_adaptation(
         )
         promoted = promoted and ref_ok
 
-    if promoted:
-        shutil.rmtree(final_dir, ignore_errors=True)
-        candidate.rename(final_dir)
-    else:
-        shutil.rmtree(candidate, ignore_errors=True)
+    promote_or_discard(candidate, final_dir, promoted)
 
     report: dict[str, Any] = {
         "document_id": document_id,
@@ -161,9 +186,7 @@ def run_reranker_adaptation(
         "checkpoint": str(final_dir) if promoted else None,
         "decision": decision,
     }  # fmt: skip
-    final_dir.parent.mkdir(parents=True, exist_ok=True)
-    report_path = final_dir.with_name(f"{final_dir.name}.report.json")
-    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    report_path = write_report(final_dir, report)
     logger.info("Reranker adaptation: %s (report: %s)", report["decision"], report_path)
 
     if log_to_mlflow:

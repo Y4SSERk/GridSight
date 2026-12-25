@@ -36,7 +36,7 @@ EVIDENCE = {
     "document_id": "PV-DOC-001",
     "page_number": 5,
     "element_type": "table_row",
-    "content_text": "AL-01 : perte de redondance sur le contrôleur B.",
+    "content_text": "AL-01: insulation fault on the DC side of inverter INV-01.",
     "score": 0.9,
     "has_asset": False,
     "match_type": "exact_code",
@@ -48,7 +48,7 @@ def _final(**overrides: Any) -> dict[str, Any]:
         "type": "final",
         "intent": "document_retrieval",
         "blocked": False,
-        "answer": "Réponse vérifiée [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R01].",
+        "answer": "Verified answer [DOC: PV-DOC-001 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R01].",
         "evidence": [EVIDENCE],
         "pending_approval": None,
         "model_calls": 1,
@@ -88,6 +88,7 @@ def _app(perms: list[str] | None = None) -> Iterator[tuple[AppTest, MagicMock]]:
         ],
         "bucket": "b",
         "bucket_exists": True,
+        "answer_providers": ["groq", "ollama"],
     }
     # The entry script re-imports names on every run; helpers look them up at their origin.
     with (
@@ -134,6 +135,44 @@ def test_login_success_failure_and_lockout() -> None:
         assert not at.exception
 
 
+@pytest.mark.parametrize(
+    ("behind_proxy", "forwarded", "expected"),
+    [
+        (True, "203.0.113.9", "203.0.113.9"),
+        (True, "2001:db8::7", "2001:db8::7"),
+        (True, "198.51.100.1, 203.0.113.9", "203.0.113.9"),  # only the proxy's own entry counts
+        (True, "not-an-address", None),
+        (True, None, None),
+        (False, "203.0.113.9", None),  # no proxy in front: the visitor wrote the header
+    ],
+)
+def test_visitor_address_is_taken_from_the_proxy_only(
+    behind_proxy: bool, forwarded: str | None, expected: str | None
+) -> None:
+    from gridsight.ui import common
+
+    headers = {} if forwarded is None else {"X-Forwarded-For": forwarded}
+    with (
+        patch.object(
+            common,
+            "get_ui_settings",
+            return_value=MagicMock(gridsight_ui_behind_proxy=behind_proxy),
+        ),
+        patch.object(common.st, "context", MagicMock(headers=headers)),
+    ):
+        assert common.visitor_ip() == expected
+
+
+def test_login_passes_the_visitor_address_to_the_api() -> None:
+    with _app() as (at, api), patch("gridsight.ui.common.visitor_ip", return_value="203.0.113.9"):
+        api.login.side_effect = ApiError(401, "Invalid credentials")
+        at.run()
+        at.text_input[0].set_value("tech-01")
+        at.text_input[1].set_value("wrong-password")
+        at.button[0].click().run()
+        api.login.assert_called_once_with("tech-01", "wrong-password", "203.0.113.9")
+
+
 def test_login_explains_an_unreachable_api() -> None:
     with _app() as (at, api):
         api.login.side_effect = ApiError(0, "connection refused")
@@ -147,7 +186,7 @@ def test_login_explains_an_unreachable_api() -> None:
 def test_suggestion_streams_and_keeps_the_verified_answer() -> None:
     with _app(["read"]) as (at, api):
         api.ask_stream.return_value = iter(
-            [{"type": "draft"}, {"type": "token", "text": "Brouillon"}, _final()]
+            [{"type": "draft"}, {"type": "token", "text": "Provisional wording"}, _final()]
         )
         at.run()
         assert not at.exception
@@ -156,14 +195,14 @@ def test_suggestion_streams_and_keeps_the_verified_answer() -> None:
         assert not at.exception
         api.ask_stream.assert_called_once_with(prompt, "PV-SITE-01", [], query_id=ANY)
         text = _texts(at)
-        assert "Réponse vérifiée" in text
-        assert "Brouillon" not in text  # the draft is replaced by the verified answer
+        assert "Verified answer" in text
+        assert "Provisional wording" not in text  # the draft is replaced by the verified answer
         assert ":green-badge[1 · p.5]" in text  # the citation became a pill
         assert "1 citation verified" in text
         assert "md-src" in text  # one source card (native <details>)
         # The stored result survives a rerun.
         at.run()
-        assert "Réponse vérifiée" in _texts(at)
+        assert "Verified answer" in _texts(at)
 
 
 def test_answer_runs_in_the_background_and_can_be_stopped() -> None:
@@ -206,14 +245,14 @@ def test_safety_refusal_is_an_amber_card() -> None:
                 _final(
                     blocked=True,
                     intent=None,
-                    answer="Opération destructrice refusée.",
+                    answer="Destructive operation refused.",
                     evidence=[],
                     citation_report=None,
                     refusal_reason="destructive_command_block",
                 )
             ]
         )
-        at.session_state["pending_prompt"] = "Supprime le volume 42"
+        at.session_state["pending_prompt"] = "Delete the configuration of INV-42"
         at.run()
         text = _texts(at)
         assert "request blocked before any search" in text
@@ -229,21 +268,21 @@ def test_ticket_from_workflow_needs_explicit_approval() -> None:
             [
                 _final(
                     intent="ticket_draft",
-                    answer="PROPOSITION...\n\nAucun ticket n'a été créé.",
+                    answer="PROPOSAL...\n\nNo ticket has been created.",
                     evidence=[],
                     citation_report=None,
                     pending_approval={
                         "approval_id": approval_id,
                         "token": "tok-123",
-                        "title": "Intervention requise sur PV-SITE-01",
-                        "description": "Ticket initié",
+                        "title": "Intervention required on PV-SITE-01",
+                        "description": "Ticket opened",
                         "equipment_id": "PV-SITE-01",
                     },
                 )
             ]
         )
         api.create_ticket.return_value = {"status_code": "created", "id": "T-1"}
-        at.session_state["pending_prompt"] = "Prépare un ticket"
+        at.session_state["pending_prompt"] = "Create a ticket"
         at.run()
         assert "needs your approval" in _texts(at)
         api.create_ticket.assert_not_called()
@@ -324,3 +363,47 @@ def test_logout_returns_to_login() -> None:
         at.button(key="btn_logout").click().run()
         api.logout.assert_called_once_with()
         assert _on_login_page(at)
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_recording_is_transcribed_into_the_composer_for_checking(failure: bool) -> None:
+    """A recording is never sent as is: its transcript waits in the composer, photos too."""
+    from gridsight.ui import chat
+
+    recording = MagicMock(type="audio/wav")
+    recording.getvalue.return_value = b"RIFF..."
+    api = MagicMock()
+    if failure:
+        api.transcribe.side_effect = ApiError(422, "No speech was recognised")
+    else:
+        api.transcribe.return_value = "string 3 trips at noon"
+    state: dict[str, Any] = {}
+    photo = [("el.png", b"\x89PNG")]
+    with (
+        patch.object(chat.st, "session_state", state),
+        patch.object(chat.st, "rerun") as rerun,
+        patch.object(chat.c, "api", return_value=api),
+    ):
+        chat._transcribe_into_composer("Why does", photo, recording)
+    api.transcribe.assert_called_once_with(b"RIFF...", "audio/wav")
+    rerun.assert_called_once()
+    assert state["voice_images"] == photo
+    if failure:
+        assert state["composer_transcript"] == "Why does"  # the typed words are kept
+        assert "No speech" in state["composer_error"]
+    else:
+        assert state["composer_transcript"] == "Why does string 3 trips at noon"
+        assert "1 photo(s) will go with it" in state["composer_hint"]
+
+
+@pytest.mark.parametrize(
+    ("providers", "shown"),
+    [(["groq", "ollama"], "cloud model · Groq"), (["ollama"], "local model · Ollama"), (None, "")],
+)
+def test_composer_names_where_questions_go(providers: list[str] | None, shown: str) -> None:
+    """The label used to say "local model" while questions went to a cloud provider."""
+    from gridsight.ui import chat
+
+    label = chat._model_label(providers)
+    assert shown in label
+    assert bool(label) == bool(shown)

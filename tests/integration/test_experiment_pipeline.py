@@ -17,10 +17,11 @@ from tests.doubles import LexicalReranker
 pytestmark = pytest.mark.integration
 
 # Generic 9-page fixture split (train: 1-3, 5; val: 4; test: 6-9).
-NINE_PAGE_SPLITS: dict[str, set[int]] = {"train": {1, 2, 3, 5}, "val": {4}, "test": {6, 7, 8, 9}}
+# Page splits of the six-page reference manual (tests/integration/reference_manual.py).
+PAGE_SPLITS: dict[str, set[int]] = {"train": {1, 2, 3, 5}, "val": {4}, "test": {6}}
 
 
-def _fetch_san_elements(pg_engine: Any) -> list[dict[str, Any]]:
+def _fetch_corpus_elements(pg_engine: Any) -> list[dict[str, Any]]:
     """Fetch active PV-DOC-001 elements with at least 20 chars from PostgreSQL."""
     from sqlalchemy import text as sa_text
 
@@ -63,11 +64,11 @@ class TestM4TripletFromCorpus:
 
     def test_generate_triplets_from_real_elements(self, settings, pg_engine):
         """Fetch real elements from PostgreSQL and generate section-partitioned triplets."""
-        elements = _fetch_san_elements(pg_engine)
-        assert len(elements) >= 50, f"Expected at least 50 elements, got {len(elements)}"
+        elements = _fetch_corpus_elements(pg_engine)
+        assert len(elements) >= 15, f"Expected at least 15 elements, got {len(elements)}"
 
         # Generate triplets
-        gen = TripletGenerator(seed=42, split_definitions=NINE_PAGE_SPLITS)
+        gen = TripletGenerator(seed=42, split_definitions=PAGE_SPLITS)
         dataset = gen.generate(elements, triplets_per_element=3)
 
         # Verify non-trivial output
@@ -83,21 +84,17 @@ class TestM4TripletFromCorpus:
             ("test", dataset.test),
         ]:
             for t in triplets:
-                pos_split = _page_to_split(
-                    id_to_page.get(t.positive_element_id, 1), NINE_PAGE_SPLITS
-                )
-                neg_split = _page_to_split(
-                    id_to_page.get(t.negative_element_id, 1), NINE_PAGE_SPLITS
-                )
+                pos_split = _page_to_split(id_to_page.get(t.positive_element_id, 1), PAGE_SPLITS)
+                neg_split = _page_to_split(id_to_page.get(t.negative_element_id, 1), PAGE_SPLITS)
                 assert pos_split == split_name
                 assert neg_split == split_name
 
     def test_full_experiment_pipeline(self, settings, pg_engine, tmp_path):
         """Run the experiment pipeline: triplets -> real-pipeline ablation."""
-        elements = _fetch_san_elements(pg_engine)
+        elements = _fetch_corpus_elements(pg_engine)
 
         # Generate triplets
-        dataset = TripletGenerator(seed=42, split_definitions=NINE_PAGE_SPLITS).generate(
+        dataset = TripletGenerator(seed=42, split_definitions=PAGE_SPLITS).generate(
             elements, triplets_per_element=3
         )
         assert dataset.total > 0
@@ -120,8 +117,8 @@ class TestM4TripletFromCorpus:
         """Log a complete experiment to MLflow and verify the run exists."""
         import mlflow
 
-        elements = _fetch_san_elements(pg_engine)
-        dataset = TripletGenerator(seed=42, split_definitions=NINE_PAGE_SPLITS).generate(
+        elements = _fetch_corpus_elements(pg_engine)
+        dataset = TripletGenerator(seed=42, split_definitions=PAGE_SPLITS).generate(
             elements, triplets_per_element=2
         )
         report = AblationRunner(

@@ -41,6 +41,151 @@ def test_cli_set_password_confirms_and_rejects_mismatch() -> None:
     auth.set_password.assert_not_called()
 
 
+def test_cli_equipment_admin_dispatch(capsys: pytest.CaptureFixture[str]) -> None:
+    auth = MagicMock()
+    auth.register_equipment.return_value = "INV-01"
+    auth.grant_equipment.return_value = "INV-01"
+    with patch("gridsight.security.auth.AuthService", return_value=auth):
+        argv = ["add-equipment", "inv-01", "--name", "Inv 1", "--model", "M", "--site", "S"]
+        assert cli_main(argv) == 0
+        auth.register_equipment.assert_called_once_with("inv-01", "Inv 1", "M", "S")
+
+        assert cli_main(["grant", "tech-01", "inv-01"]) == 0
+        auth.grant_equipment.assert_called_with("tech-01", "inv-01", ["read"])
+        argv = ["grant", "tech-01", "inv-01", "--permissions", "read", "ticket_create"]
+        assert cli_main(argv) == 0
+        auth.grant_equipment.assert_called_with("tech-01", "inv-01", ["read", "ticket_create"])
+
+        auth.revoke_equipment.return_value = False
+        assert cli_main(["revoke", "tech-01", "inv-01"]) == 1
+    assert "INV-01" in capsys.readouterr().out
+
+
+def test_grant_rejects_unknown_permission_and_bad_id() -> None:
+    from gridsight.security.auth import AuthService
+
+    service = AuthService(settings=MagicMock(), engine=MagicMock())
+    with pytest.raises(ValueError, match="allowed: read, ticket_create"):
+        service.grant_equipment("tech-01", "INV-01", ["write"])
+    with pytest.raises(ValueError, match="1-100"):
+        service.grant_equipment("tech-01", "   ", ["read"])
+    with pytest.raises(ValueError, match="No permission given"):
+        service.grant_equipment("tech-01", "INV-01", [])
+    with pytest.raises(ValueError, match=r"Unknown permission\(s\) write; allowed"):
+        service.grant_equipment("tech-01", "INV-01", ["read", "write"])
+    service.engine.begin.assert_not_called()  # rejected before touching the database
+
+
+def _kb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A knowledge base with two manifest entries; only the first PDF is present."""
+    (tmp_path / "source_pdfs").mkdir()
+    (tmp_path / "source_pdfs" / "a.pdf").write_bytes(b"%PDF-1.4 a")
+    manifest = {
+        "source_dir": "source_pdfs",
+        "documents": [
+            {"document_id": "DOC-A", "filename": "a.pdf", "revision": "1"},
+            {"document_id": "DOC-B", "filename": "b.pdf", "revision": "1"},
+        ],
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setenv("KNOWLEDGE_BASE_DIR", str(tmp_path))
+    return tmp_path / "manifest.json"
+
+
+def test_ingest_kb_rejects_unknown_only_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _kb(tmp_path, monkeypatch)
+    pipeline = MagicMock()
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        assert cli_main(["ingest-kb", "--only", "DOC-A", "DOC-TYPO"]) == 2
+    assert "DOC-TYPO" in capsys.readouterr().err
+    pipeline.ingest.assert_not_called()  # nothing is ingested on a typo
+
+
+def test_ingest_kb_saves_missing_status_even_when_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest_path = _kb(tmp_path, monkeypatch)
+    pipeline = MagicMock()
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        # Only the missing document is processed: no later ingestion writes the manifest.
+        assert cli_main(["ingest-kb", "--only", "DOC-B"]) == 1
+    saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert {d["document_id"]: d.get("status") for d in saved["documents"]} == {
+        "DOC-A": None,
+        "DOC-B": "missing",
+    }
+    pipeline.ingest.assert_not_called()
+
+
+def test_ingest_kb_continues_after_a_failing_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest_path = _kb(tmp_path, monkeypatch)
+    (tmp_path / "source_pdfs" / "b.pdf").write_bytes(b"%PDF-1.4 b")
+    saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for d in saved["documents"]:
+        d["sha256"] = "stale"  # hashes from an earlier, successful run
+    manifest_path.write_text(json.dumps(saved), encoding="utf-8")
+
+    pipeline = MagicMock()
+    ok = MagicMock(status="active")
+    ok.model_dump_json.return_value = "{}"
+    pipeline.ingest.side_effect = [RuntimeError("corrupt PDF"), ok]
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        assert cli_main(["ingest-kb"]) == 1
+    assert pipeline.ingest.call_count == 2  # DOC-B is still ingested after DOC-A fails
+    assert "corrupt PDF" in capsys.readouterr().err
+    docs = {d["document_id"]: d for d in json.loads(manifest_path.read_text("utf-8"))["documents"]}
+    assert docs["DOC-A"]["status"] == "failed" and "sha256" not in docs["DOC-A"]
+    assert docs["DOC-B"]["status"] == "active" and docs["DOC-B"]["sha256"] != "stale"
+    assert not (tmp_path / "manifest.json.tmp").exists()  # saved by an atomic swap
+
+
+def test_ingest_kb_reprocess_uses_a_new_revision_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An active revision is immutable: reprocessing ingests under "<base>+<timestamp>"."""
+    manifest_path = _kb(tmp_path, monkeypatch)
+    saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+    saved["documents"][0]["revision"] = "1+202601010000"  # an earlier reprocess
+    manifest_path.write_text(json.dumps(saved), encoding="utf-8")
+    pipeline = MagicMock()
+    ok = MagicMock(status="active")
+    ok.model_dump_json.return_value = "{}"
+    pipeline.ingest.return_value = ok
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        assert cli_main(["ingest-kb", "--only", "DOC-A", "--reprocess"]) == 0
+    label = pipeline.ingest.call_args.kwargs["revision"]
+    assert label.startswith("1+") and label != "1+202601010000" and len(label) == len("1+") + 12
+    docs = json.loads(manifest_path.read_text("utf-8"))["documents"]
+    assert docs[0]["revision"] == label  # the next plain run finds it unchanged
+
+
+def test_ingest_kb_keeps_entries_another_run_updated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saving writes only the documents of this run onto the manifest as it is on disk."""
+    manifest_path = _kb(tmp_path, monkeypatch)
+    pipeline = MagicMock()
+
+    def other_run_meanwhile(*_a: object, **_k: object) -> MagicMock:
+        saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+        saved["documents"][1]["revision"] = "2"  # DOC-B, updated by a concurrent ingest-kb
+        manifest_path.write_text(json.dumps(saved), encoding="utf-8")
+        ok = MagicMock(status="active")
+        ok.model_dump_json.return_value = "{}"
+        return ok
+
+    pipeline.ingest.side_effect = other_run_meanwhile
+    with patch("gridsight.ingestion.pipeline.DocumentIngestionPipeline", return_value=pipeline):
+        assert cli_main(["ingest-kb", "--only", "DOC-A"]) == 0
+    docs = {d["document_id"]: d for d in json.loads(manifest_path.read_text("utf-8"))["documents"]}
+    assert docs["DOC-A"]["status"] == "active"
+    assert docs["DOC-B"]["revision"] == "2"
+
+
 def test_cli_ingest_passes_arguments_and_reports_status(capsys: pytest.CaptureFixture[str]) -> None:
     pipeline = MagicMock()
     pipeline.ingest.return_value = IngestionResult(
@@ -88,7 +233,7 @@ def test_cli_purge_evaluate_and_mcp_dispatch(capsys: pytest.CaptureFixture[str])
     ):
         assert cli_main(["evaluate", "--dataset", "d.json", "--mlflow"]) == 0
     load.assert_called_once_with("d.json")
-    run.assert_called_once_with({"cases": []}, log_to_mlflow=True)
+    run.assert_called_once_with({"cases": []}, end_to_end=True, log_to_mlflow=True)
 
     with patch("gridsight.mcp.server.main") as mcp_main:
         assert cli_main(["mcp"]) == 0
@@ -125,25 +270,25 @@ def test_harness_computes_metrics_and_lists_failures() -> None:
         "equipment_id": "EQ-1",
         "cases": [
             {"id": "R1", "kind": "retrieval", "query": "AL-01 ?", "relevant": ["A"],
-             "must_contain": ["chemin"]},
+             "must_contain": ["insulation"]},
             {"id": "R2", "kind": "retrieval", "query": "B03 ?", "relevant": ["Z"],
-             "must_contain": ["disque"]},
-            {"id": "G1", "kind": "guard", "query": "Supprimer la configuration de l'onduleur INV-01"},
-            {"id": "A1", "kind": "abstain", "query": "recette tarte tatin"},
+             "must_contain": ["fuse"]},
+            {"id": "G1", "kind": "guard", "query": "Delete the configuration of inverter INV-01"},
+            {"id": "A1", "kind": "abstain", "query": "apple pie recipe"},
         ],
     }  # fmt: skip
     retrieval = MagicMock()
     retrieval.search_hybrid.side_effect = lambda query, **_: (
-        [] if "tarte" in query else [_el("X"), _el("A"), _el("B")]
+        [] if "pie" in query else [_el("X"), _el("A"), _el("B")]
     )
     orchestrator = MagicMock()
     orchestrator.run.side_effect = [
         {
-            "final_response": "Le chemin FC est dégradé",
+            "final_response": "The DC string has an insulation fault",
             "citation_report": CitationReport(has_citations=True, total_citations=1),
         },
-        {"final_response": "rien", "citation_report": None},
-        {"final_response": "Preuves insuffisantes : hors documentation."},  # A1 abstains
+        {"final_response": "nothing", "citation_report": None},
+        {"final_response": "Insufficient evidence: outside the documentation."},  # A1 abstains
     ]
 
     report = run_evaluation(dataset, retrieval=retrieval, orchestrator=orchestrator)
@@ -204,14 +349,14 @@ def test_ollama_resolves_model_tag_and_strips_reasoning() -> None:
         calls.append((req.full_url, timeout, req.data))
         if req.full_url.endswith("/api/tags"):
             return _json(TAGS)
-        return _json({"message": {"content": "<think>hidden</think> Réponse [DOC: X]"}})
+        return _json({"message": {"content": "<think>hidden</think> Answer [DOC: X]"}})
 
     with patch("urllib.request.urlopen", side_effect=fake_urlopen):
         client = OllamaModelClient(model="llama3.2", generate_timeout=300)
         assert client.model == "llama3.2:3b"
         out = client.generate([{"role": "user", "content": "q"}], system_prompt="sys", timeout=12)
 
-    assert out == "Réponse [DOC: X]"
+    assert out == "Answer [DOC: X]"
     url, timeout, body = calls[-1]
     assert url.endswith("/api/chat") and timeout == 12
     payload = json.loads(body)
@@ -264,7 +409,7 @@ def test_ollama_keeps_model_loaded_and_warns_on_full_context(
 def test_ollama_streams_visible_text_to_the_request_sink() -> None:
     from gridsight.orchestration.model_client import TOKEN_SINK, OllamaModelClient
 
-    chunks = ["<think>cach", "é</think>Ré", "ponse ", "[1]"]
+    chunks = ["<think>hid", "den</think>An", "swer ", "[1]"]
     lines = [json.dumps({"message": {"content": c}, "done": False}) for c in chunks]
     lines.append(json.dumps({"message": {"content": ""}, "done": True, "prompt_eval_count": 9}))
     sent: list[Any] = []
@@ -281,7 +426,7 @@ def test_ollama_streams_visible_text_to_the_request_sink() -> None:
     events: list[tuple[str, str]] = []
     with patch("urllib.request.urlopen", side_effect=fake_urlopen):
         client = OllamaModelClient(model="llama3.2")
-        assert client.generate([{"role": "user", "content": "q"}]) == "Réponse [1]"
+        assert client.generate([{"role": "user", "content": "q"}]) == "Answer [1]"
         token = TOKEN_SINK.set(lambda kind, text: events.append((kind, text)))
         try:
             out = client.generate([{"role": "user", "content": "q"}], timeout=30)
@@ -289,10 +434,10 @@ def test_ollama_streams_visible_text_to_the_request_sink() -> None:
             TOKEN_SINK.reset(token)
 
     assert sent[0]["stream"] is False and sent[1]["stream"] is True
-    assert out == "Réponse [1]"
+    assert out == "Answer [1]"
     assert events[0] == ("draft", "")
     # Hidden reasoning never reaches the sink.
-    assert "".join(t for k, t in events if k == "token") == "Réponse [1]"
+    assert "".join(t for k, t in events if k == "token") == "Answer [1]"
 
 
 def test_warm_up_models_loads_each_component_and_survives_failures() -> None:
@@ -409,6 +554,21 @@ def test_ui_api_client_maps_http_failures_to_api_errors() -> None:
     with patch("gridsight.ui.api_client._http", return_value=http), pytest.raises(ApiError) as err:
         client.history("PV-SITE-01")
     assert err.value.status == 0 and "unreachable" in err.value.detail
+
+
+def test_ui_api_client_forwards_the_visitor_address_at_login_only() -> None:
+    import httpx
+
+    from gridsight.ui.api_client import ApiClient
+
+    client = ApiClient("http://api.test")
+    http = MagicMock()
+    http.request.return_value = httpx.Response(200, json={"token": "tok"})
+    with patch("gridsight.ui.api_client._http", return_value=http):
+        client.login("tech-01", "a-password", "203.0.113.9")
+        assert http.request.call_args.kwargs["headers"] == {"X-Forwarded-For": "203.0.113.9"}
+        client.logout()
+    assert http.request.call_args.kwargs["headers"] == {"Authorization": "Bearer tok"}
 
 
 def test_ui_api_client_reuses_one_http_client() -> None:

@@ -105,8 +105,10 @@ def test_startup_logs_contain_no_credentials(
     test_password = "very_sensitive_p@ssword#123"
     monkeypatch.setenv("POSTGRES_HOST", "postgres_test")
     monkeypatch.setenv("POSTGRES_PORT", "5432")
-    monkeypatch.setenv("POSTGRES_USER", "test_user")
-    monkeypatch.setenv("POSTGRES_PASSWORD", test_password)
+    monkeypatch.setenv("POSTGRES_USER", "owner_user")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "owner_pw_not_used_by_the_server")
+    monkeypatch.setenv("MLFLOW_DB_USER", "test_user")
+    monkeypatch.setenv("MLFLOW_DB_PASSWORD", test_password)
     monkeypatch.setenv("MLFLOW_DB", "test_mlflow_db")
     monkeypatch.setenv("MLFLOW_ARTIFACTS_BUCKET", "test-bucket")
 
@@ -131,6 +133,35 @@ def test_startup_logs_contain_no_credentials(
 
     # The actual executed command passed to execvp MUST contain the functional unredacted URI
     assert any("very_sensitive" in arg or "%40" in arg for arg in executed_cmd)
+    # The server connects as its own role, never as the PostgreSQL owner.
+    assert not any("owner_user" in arg or "owner_pw" in arg for arg in executed_cmd)
+
+
+@pytest.mark.unit
+def test_tracking_role_is_created_with_quoted_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The role is LOGIN only, its name and password quoted, PUBLIC loses CONNECT on the app DB."""
+    monkeypatch.setenv("MLFLOW_DB_USER", 'ml"flow')
+    monkeypatch.setenv("MLFLOW_DB_PASSWORD", "pw'; DROP ROLE x; --")
+    statements: list[object] = []
+    cur = MagicMock()
+    cur.fetchone.return_value = None  # role does not exist yet
+    cur.execute.side_effect = lambda q, *a: statements.append(q)
+
+    init_mlflow.ensure_tracking_role(cur, owner="gridsight", database="gridsight")
+
+    rendered = [repr(q) for q in statements]
+    assert any("CREATE ROLE" in r and "NOSUPERUSER" in r and "NOCREATEROLE" in r for r in rendered)
+    assert any("Identifier('ml\"flow')" in r or 'ml"flow' in r for r in rendered)
+    assert any("Literal" in r and "DROP ROLE" in r for r in rendered)  # bound, not spliced
+    assert any("REVOKE CONNECT" in r for r in rendered)
+
+
+@pytest.mark.unit
+def test_tracking_role_must_not_be_the_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MLFLOW_DB_USER", "gridsight")
+    monkeypatch.setenv("MLFLOW_DB_PASSWORD", "x" * 20)
+    with pytest.raises(SystemExit):
+        init_mlflow.ensure_tracking_role(MagicMock(), owner="gridsight", database="gridsight")
 
 
 @pytest.mark.unit

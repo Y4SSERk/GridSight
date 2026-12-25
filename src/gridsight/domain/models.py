@@ -28,7 +28,6 @@ class ExtractedChunk(BaseModel):
     structured_data: dict[str, Any] = Field(default_factory=dict)
     content_hash_sha256: str
     image_bytes: bytes | None = None
-    image_format: str | None = None
     caption: str | None = None
 
 
@@ -91,9 +90,10 @@ class RetrievedElement(BaseModel):
     access_groups: list[str] = Field(default_factory=lambda: ["default"])
     equipment_type: str | None = None
     structured_data: dict[str, Any] = Field(default_factory=dict)
+    photo_match: bool = Field(
+        default=False, description="One of the figures most similar to a photo of the question"
+    )
 
 
 class EmbeddingModelMismatchError(RuntimeError):
     """Raised when the query embedder's models did not embed an active revision."""
-
-    pass

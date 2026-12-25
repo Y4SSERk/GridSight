@@ -1,0 +1,11 @@
+# One line-ending convention for every text file, whatever the contributor's OS:
+# LF in the repository and in working copies (ruff, Docker and CI all run on LF).
+* text=auto eol=lf
+
+# Binary assets: never touch their bytes.
+*.pdf  binary
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.webp binary
+*.ico  binary

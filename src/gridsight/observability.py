@@ -5,7 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from collections import defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 _RESERVED = set(vars(logging.makeLogRecord({})))
 
@@ -36,6 +43,8 @@ def configure_logging(level: str = "INFO", as_json: bool = False) -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level.upper())
+    # At INFO this library also draws progress bars, which cut through the log lines.
+    logging.getLogger("sentence_transformers").setLevel(logging.WARNING)
 
 
 _BUCKETS = (0.1, 0.5, 1, 2, 5, 10, 30, 60, 120)
@@ -78,6 +87,18 @@ class Metrics:
                     {"valid": str(citations_valid).lower()},
                 )
 
+    def observe_model_call(self, provider: str, outcome: str, seconds: float | None = None) -> None:
+        """One generation attempt: outcome is answered, failed or skipped_budget."""
+        with self._lock:
+            self._inc("gridsight_model_calls_total", {"provider": provider, "outcome": outcome})
+            if seconds is not None:
+                self._observe("gridsight_model_call_seconds", {"provider": provider}, seconds)
+
+    def observe_stage(self, stage: str, seconds: float) -> None:
+        """Time spent in one step of a question (embed, search, rerank, generate, verify)."""
+        with self._lock:
+            self._observe("gridsight_stage_seconds", {"stage": stage}, seconds)
+
     def render(self) -> str:
         def fmt(labels: tuple[tuple[str, str], ...], extra: str = "") -> str:
             parts = [f'{k}="{v}"' for k, v in labels]
@@ -99,3 +120,22 @@ class Metrics:
 
 
 METRICS = Metrics()
+
+
+# Milliseconds per step of the question being answered (set by `application.ask`); a step run
+# twice (a citation repair) adds up. None outside a question: `timed` then only feeds /metrics.
+STAGE_TIMINGS: ContextVar[dict[str, float] | None] = ContextVar("stage_timings", default=None)
+
+
+@contextmanager
+def timed(stage: str) -> Iterator[None]:
+    """Measure one step of a question, for the audit record and the stage histogram."""
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        seconds = time.perf_counter() - start
+        METRICS.observe_stage(stage, seconds)
+        sink = STAGE_TIMINGS.get()
+        if sink is not None:
+            sink[stage] = sink.get(stage, 0.0) + seconds * 1000

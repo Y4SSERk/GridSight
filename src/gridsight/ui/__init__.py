@@ -1,3 +1,1 @@
-"""Streamlit user interface module for GridSight."""
-
-from __future__ import annotations
+"""Streamlit web UI: a thin client of the GridSight API."""

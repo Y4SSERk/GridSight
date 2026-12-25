@@ -21,7 +21,7 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 # ---------------------------------------------------------------------------
-# MetaData for 'autogenerate' support (not used in M0, placeholder)
+# No ORM metadata: migrations are written by hand, so autogenerate is not used
 # ---------------------------------------------------------------------------
 target_metadata = None
 
@@ -33,7 +33,7 @@ def _get_url() -> str:
         from gridsight.config import get_settings
 
         return get_settings().postgres_dsn
-    except Exception:
+    except Exception:  # noqa: BLE001 - missing settings fall back to alembic.ini
         # Fallback: allow sqlalchemy.url in alembic.ini for CI or manual use
         url = config.get_main_option("sqlalchemy.url")
         if url:

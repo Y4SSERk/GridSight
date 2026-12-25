@@ -33,7 +33,17 @@ ROLE_ACCESS_GROUPS: dict[str, list[str]] = {
     "admin": ["default", "technicians", "supervisors"],
 }
 
+EQUIPMENT_PERMISSIONS: tuple[str, ...] = ("read", "ticket_create")
+
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 1
+
+
+def _normalise_equipment_id(equipment_id: str) -> str:
+    """Equipment IDs are matched upper-case (see Principal.can)."""
+    eq_id = equipment_id.strip().upper()
+    if not eq_id or len(eq_id) > 100:
+        raise ValueError("Equipment ID must be 1-100 characters.")
+    return eq_id
 
 
 MIN_PASSWORD_LENGTH = 10
@@ -99,6 +109,10 @@ class AuthError(PermissionError):
     """Authentication or authorization failure (maps to HTTP 401/403)."""
 
 
+class LoginLockedError(AuthError):
+    """Too many recent failed logins for this account from this client (maps to HTTP 429)."""
+
+
 def audit(
     conn: Connection,
     user_id: UUID | None,
@@ -134,14 +148,114 @@ class AuthService:
         self.settings = settings or get_settings()
         self.engine = engine or get_engine(self.settings)
 
-    def set_password(self, username: str, password: str) -> None:
+    def set_password(self, username: str, password: str) -> int:
+        """Set a new password and close every open session of that user.
+
+        A password change is what one does after a suspected compromise: a token stolen
+        before it must stop working at once, not when it expires. Returns the number of
+        sessions closed.
+        """
+        with self.engine.begin() as conn:
+            user_id = conn.execute(
+                text("UPDATE users SET password_hash = :h WHERE username = :u RETURNING id"),
+                {"h": hash_password(password), "u": username},
+            ).scalar()
+            if user_id is None:
+                raise AuthError(f"Unknown user {username!r}")
+            closed = conn.execute(
+                text("DELETE FROM sessions WHERE user_id = :uid"), {"uid": user_id}
+            ).rowcount
+            audit(conn, None, "PASSWORD_CHANGED", "user", username, {"sessions_closed": closed})
+        return int(closed)
+
+    def register_equipment(self, equipment_id: str, name: str, model: str, site: str) -> str:
+        """Create or update an equipment record; returns the normalised (upper-case) ID."""
+        eq_id = _normalise_equipment_id(equipment_id)
+        with self.engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO equipment (equipment_id, name, model, site)
+                    VALUES (:id, :name, :model, :site)
+                    ON CONFLICT (equipment_id) DO UPDATE
+                    SET name = EXCLUDED.name, model = EXCLUDED.model, site = EXCLUDED.site
+                    """
+                ),
+                {"id": eq_id, "name": name, "model": model, "site": site},
+            )
+            audit(conn, None, "EQUIPMENT_REGISTERED", "equipment", eq_id)
+        return eq_id
+
+    def grant_equipment(self, username: str, equipment_id: str, permissions: list[str]) -> str:
+        """Give a user these permissions on one equipment (replaces any earlier grant)."""
+        eq_id = _normalise_equipment_id(equipment_id)
+        perms = sorted(set(permissions))
+        unknown = [p for p in perms if p not in EQUIPMENT_PERMISSIONS]
+        allowed = ", ".join(EQUIPMENT_PERMISSIONS)
+        if not perms:
+            raise ValueError(f"No permission given; allowed: {allowed}")
+        if unknown:
+            raise ValueError(f"Unknown permission(s) {', '.join(unknown)}; allowed: {allowed}")
+        with self.engine.begin() as conn:
+            user = (
+                conn.execute(
+                    text("SELECT id, role FROM users WHERE username = :u"), {"u": username}
+                )
+                .mappings()
+                .first()
+            )
+            if not user:
+                raise AuthError(f"Unknown user {username!r}")
+            if not conn.execute(
+                text("SELECT 1 FROM equipment WHERE equipment_id = :e"), {"e": eq_id}
+            ).first():
+                raise ValueError(
+                    f"Unknown equipment {eq_id!r}: register it first with add-equipment"
+                )
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO user_equipment_access (user_id, equipment_id, role, permissions)
+                    VALUES (:u, :e, :role, CAST(:perms AS varchar[]))
+                    ON CONFLICT (user_id, equipment_id) DO UPDATE
+                    SET role = EXCLUDED.role, permissions = EXCLUDED.permissions
+                    """
+                ),
+                {"u": user["id"], "e": eq_id, "role": user["role"], "perms": perms},
+            )
+            audit(
+                conn,
+                None,
+                "EQUIPMENT_GRANTED",
+                "equipment",
+                eq_id,
+                details={"username": username, "permissions": perms},
+            )
+        return eq_id
+
+    def revoke_equipment(self, username: str, equipment_id: str) -> bool:
+        """Remove a user's access to one equipment; False if there was none."""
+        eq_id = _normalise_equipment_id(equipment_id)
         with self.engine.begin() as conn:
             res = conn.execute(
-                text("UPDATE users SET password_hash = :h WHERE username = :u"),
-                {"h": hash_password(password), "u": username},
+                text(
+                    """
+                    DELETE FROM user_equipment_access a USING users u
+                    WHERE a.user_id = u.id AND u.username = :u AND a.equipment_id = :e
+                    """
+                ),
+                {"u": username, "e": eq_id},
             )
-            if res.rowcount != 1:
-                raise AuthError(f"Unknown user {username!r}")
+            if res.rowcount:
+                audit(
+                    conn,
+                    None,
+                    "EQUIPMENT_REVOKED",
+                    "equipment",
+                    eq_id,
+                    details={"username": username},
+                )
+            return bool(res.rowcount)
 
     def _recent_failures(self, username: str, client_ip: str | None) -> int:
         with self.engine.connect() as conn:
@@ -176,7 +290,7 @@ class AuthService:
         - Failures are audited in their own transaction (never rolled back with the login).
         """
         if self._recent_failures(username, client_ip) >= self.settings.login_max_failures:
-            raise AuthError("Too many failed attempts; try again later")
+            raise LoginLockedError("Too many failed attempts; try again later")
 
         with self.engine.connect() as conn:
             row = (
@@ -206,6 +320,24 @@ class AuthService:
         groups = ROLE_ACCESS_GROUPS.get(row["role"], ["default"])
         token = secrets.token_urlsafe(32)
         with self.engine.begin() as conn:
+            # The password was checked against a hash read before this transaction. Re-read it
+            # with a row lock: a password change that committed in between makes this login
+            # fail, and one that starts now waits until this session exists, then closes it.
+            # Without this, a login racing `set_password` could leave a working session behind.
+            current = (
+                conn.execute(
+                    text("SELECT password_hash, is_active FROM users WHERE id = :uid FOR SHARE"),
+                    {"uid": row["id"]},
+                )
+                .mappings()
+                .first()
+            )
+            if (
+                current is None
+                or not current["is_active"]
+                or current["password_hash"] != row["password_hash"]
+            ):
+                raise AuthError("Invalid credentials")
             conn.execute(
                 text(
                     """
@@ -256,6 +388,27 @@ class AuthService:
             return self._principal(
                 conn, row["id"], row["username"], row["role"], list(row["access_groups"])
             )
+
+    def principal_for_user(self, user_id: UUID) -> Principal:
+        """Resolve an active user's permissions for a channel that authenticated them itself.
+
+        For channels with no bearer session (Telegram: the sender's account, linked once to the
+        account with a one-time code issued to a logged-in session). Groups follow the role,
+        as at login. Raises AuthError when the account is gone or deactivated.
+        """
+        with self.engine.connect() as conn:
+            row = (
+                conn.execute(
+                    text("SELECT id, username, role FROM users WHERE id = :u AND is_active"),
+                    {"u": user_id},
+                )
+                .mappings()
+                .first()
+            )
+            if not row:
+                raise AuthError("Account inactive or removed")
+            groups = ROLE_ACCESS_GROUPS.get(row["role"], ["default"])
+            return self._principal(conn, row["id"], row["username"], row["role"], groups)
 
     @staticmethod
     def _principal(

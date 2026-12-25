@@ -14,10 +14,20 @@ from gridsight.domain.models import (
     MatchType,
     RetrievedElement,
 )
+from gridsight.ingestion.extractor import PDFExtractor
 from gridsight.retrieval.service import RetrievalService
-from gridsight.storage.postgres import PostgresStorageAdapter
+from gridsight.storage.postgres import PostgresStorageAdapter, extract_technical_identifiers
 
 pytestmark = pytest.mark.integration
+
+GROUPS = ["default", "technicians"]
+
+
+def _service(settings, pg_engine) -> tuple[RetrievalService, list]:
+    """The retrieval service and the active revisions of PV-DOC-001 it may read."""
+    pg = PostgresStorageAdapter(settings=settings, engine=pg_engine)
+    retrieval = RetrievalService(settings=settings, postgres=pg)
+    return retrieval, retrieval.resolve_scope(GROUPS, ["PV-DOC-001"]).revision_ids
 
 
 class TestRetrievalChannels:
@@ -41,140 +51,88 @@ class TestRetrievalChannels:
                 .first()
             )
         assert row is not None
-        assert row["total"] > 100
+        assert row["total"] >= 15
         assert row["total"] == row["populated"]
 
-    def test_french_lexical_fts(self, settings, pg_engine):
-        """French FTS retrieves relevant elements using plainto_tsquery and ts_rank.
+    def test_english_lexical_fts(self, settings, pg_engine):
+        """English full-text search stems query terms ("replacing" matches "replacement")."""
+        retrieval, revs = _service(settings, pg_engine)
 
-        Note: The PV-DOC-001 PDF was extracted without diacritics (plain ASCII), so
-        FTS queries must use unaccented terms to match the indexed tsvectors.
-        """
-        pg = PostgresStorageAdapter(settings=settings, engine=pg_engine)
-        retrieval = RetrievalService(settings=settings, postgres=pg)
-
-        # Search for concepts present in the corpus (unaccented, as extracted from PDF).
-        # plainto_tsquery ANDs all terms; use co-occurring terms confirmed in P01-PARA-05.
-        results = retrieval.search_lexical(
-            query="controleur fibre",
-            document_id="PV-DOC-001",
-            access_groups=["default", "technicians"],
-            limit=5,
+        results = retrieval.postgres.search_lexical(
+            "replacing inverter controllers", revs, GROUPS, 5
         )
 
-        assert len(results) > 0
+        assert results
+        assert any("PROC-PV-01" in r.content_text for r in results)
         for r in results:
             assert r.match_type == MatchType.FTS
             assert r.score > 0.0
-            assert (
-                "controleur" in r.content_text.lower()
-                or "fibre" in r.content_text.lower()
-                or "disque" in r.content_text.lower()
-                or "maintenance" in r.content_text.lower()
-            )
+            text_lower = r.content_text.lower()
+            assert any(t in text_lower for t in ("replac", "inverter", "controller"))
 
     def test_exact_fault_code_matching(self, settings, pg_engine):
-        """Exact identifier search matches technical codes with high precision.
+        """Exact identifier search finds alarm codes, fuse positions and procedure references."""
+        retrieval, revs = _service(settings, pg_engine)
 
-        Uses codes confirmed present in the PV-DOC-001 corpus:
-        AL-01, AL-02 (alarm codes), B03 (disk slot), PROC-PV-01 (procedure ref).
-        INV-01 is NOT present in the extracted text and is excluded.
-        """
-        pg = PostgresStorageAdapter(settings=settings, engine=pg_engine)
-        retrieval = RetrievalService(settings=settings, postgres=pg)
+        def search(text: str) -> list[RetrievedElement]:
+            codes = extract_technical_identifiers(text)
+            return retrieval.postgres.search_exact_identifiers(codes, revs, GROUPS)
 
-        # 1. Fault code AL-01 — present in alarm table and QCM entries
-        res_al01 = retrieval.search_exact_identifiers(
-            query_or_codes="Que faire lors de l'alerte critique AL-01 ?",
-            document_id="PV-DOC-001",
-            access_groups=["default", "technicians"],
-        )
-        assert len(res_al01) > 0
+        res_al01 = search("What should I do on critical alarm AL-01?")
+        assert res_al01
         assert res_al01[0].match_type == MatchType.EXACT_CODE
         assert res_al01[0].score >= 1.0
-        assert any("AL-01" in r.content_text for r in res_al01)
+        assert any(r.element_id == "P05-TAB01-R01" for r in res_al01)
 
-        # 2. Disk slot B03 — present in incident log entries
-        res_b03 = retrieval.search_exact_identifiers(
-            query_or_codes=["B03"],
-            document_id="PV-DOC-001",
-            access_groups=["default", "technicians"],
-        )
-        assert len(res_b03) > 0
-        assert any("B03" in r.content_text for r in res_b03)
+        res_b03 = retrieval.postgres.search_exact_identifiers(["B03"], revs, GROUPS)
+        assert res_b03
+        assert all("B03" in r.content_text for r in res_b03)
 
-        # 3. Procedure reference PROC-PV-01 — present in procedural sections
-        res_proc = retrieval.search_exact_identifiers(
-            query_or_codes="Consulter la procedure PROC-PV-01",
-            document_id="PV-DOC-001",
-            access_groups=["default", "technicians"],
-        )
-        assert len(res_proc) > 0
+        res_proc = search("Follow procedure PROC-PV-01")
+        assert res_proc
         assert any("PROC-PV-01" in r.content_text for r in res_proc)
 
-    def test_active_revision_and_access_group_filtering(self, settings, pg_engine):
-        """Empty access groups return empty results; unauthorized groups do not match."""
-        pg = PostgresStorageAdapter(settings=settings, engine=pg_engine)
-        retrieval = RetrievalService(settings=settings, postgres=pg)
+    def test_access_group_filtering_fails_closed(self, settings, pg_engine, reference_pdf):
+        """No access group or an unknown group: no revision in scope and no evidence."""
+        retrieval, _ = _service(settings, pg_engine)
+        fig02 = next(c for c in PDFExtractor().extract(reference_pdf) if c.element_id == "FIG-02")
 
-        # Empty access groups must return empty list (fail-safe security rule)
-        empty_res_lex = retrieval.search_lexical("contrôleur", access_groups=[])
-        assert empty_res_lex == []
-
-        empty_res_code = retrieval.search_exact_identifiers("AL-01", access_groups=[])
-        assert empty_res_code == []
-
-        empty_res_dense = retrieval.search_dense_text("contrôleur", access_groups=[])
-        assert empty_res_dense == []
-
-        empty_res_vis = retrieval.search_visual("câblage", access_groups=[])
-        assert empty_res_vis == []
+        for groups in ([], ["unknown-group"]):
+            assert retrieval.search_hybrid("controller AL-01", access_groups=groups) == []
+            assert (
+                retrieval.search_hybrid(
+                    "", access_groups=groups, query_images=[fig02.image_bytes or b""]
+                )
+                == []
+            )
+        assert retrieval.resolve_scope(["unknown-group"]).is_empty
 
     def test_dense_text_similarity_search(self, settings, pg_engine):
         """Qdrant dense vector search returns relevant passages revalidated by PostgreSQL."""
-        pg = PostgresStorageAdapter(settings=settings, engine=pg_engine)
-        retrieval = RetrievalService(settings=settings, postgres=pg)
-
-        active_rev_id = retrieval.resolve_active_revision_id("PV-DOC-001")
-
-        results = retrieval.search_dense_text(
-            query="Procédure de remplacement à chaud du contrôleur B",
-            document_id="PV-DOC-001",
-            access_groups=["default", "technicians"],
-            limit=5,
+        retrieval, revs = _service(settings, pg_engine)
+        vector = retrieval.embedder.embed_text(
+            ["Hot replacement procedure of the inverter controller"]
         )
+        hits = retrieval.qdrant.search_text(vector[0], revs, GROUPS, 5)
+        results = retrieval.postgres.revalidate_elements(hits, revs, GROUPS)
 
         assert len(results) > 0
         for r in results:
             assert r.match_type == MatchType.DENSE_TEXT
-            assert r.revision_id == active_rev_id
+            assert r.revision_id in revs
             assert r.score > 0.0
             assert r.content_text != ""
 
-    def test_visual_similarity_search_and_technical_filter(self, settings, pg_engine):
-        """Visual search matches text query to figure diagrams and filters cover illustration."""
-        pg = PostgresStorageAdapter(settings=settings, engine=pg_engine)
-        retrieval = RetrievalService(settings=settings, postgres=pg)
+    def test_visual_search_finds_the_figure_of_a_photo(self, settings, pg_engine, reference_pdf):
+        """A photo of a figure finds that figure first; the cover illustration never shows."""
+        retrieval, revs = _service(settings, pg_engine)
+        fig02 = next(c for c in PDFExtractor().extract(reference_pdf) if c.element_id == "FIG-02")
 
-        # Search for string DC cabling schematic
-        results = retrieval.search_visual(
-            query_or_image="Schéma de câblage string DC et multipathing MPIO",
-            document_id="PV-DOC-001",
-            access_groups=["default", "technicians"],
-            limit=3,
-            is_technical_only=True,
-        )
+        vector = retrieval.embedder.embed_image([fig02.image_bytes or b""])[0]
+        results = retrieval.qdrant.search_visual(vector, revs, GROUPS, 5, is_technical_only=True)
 
-        assert len(results) > 0
-        element_ids = [r.element_id for r in results]
-
-        # FIG-02 is the FC / MPIO schematic
-        assert "FIG-02" in element_ids
-
-        # Cover illustration FIG-P01 must NOT be present when is_technical_only=True
-        assert "FIG-P01" not in element_ids
-
-        # All results must be figures
+        assert results[0].element_id == "FIG-02"
+        assert {r.element_id for r in results} == {"FIG-01", "FIG-02", "FIG-03", "FIG-04", "FIG-05"}
         for r in results:
             assert r.element_type == ElementType.FIGURE
             assert r.minio_asset_key is not None
@@ -187,7 +145,7 @@ class TestRetrievalChannels:
         mismatched_service = RetrievalService(settings=settings, postgres=pg, embedder=other)
 
         with pytest.raises(EmbeddingModelMismatchError) as exc_info:
-            mismatched_service.search_dense_text(query="contrôleur", access_groups=["technicians"])
+            mismatched_service.search_hybrid("controller", access_groups=["technicians"])
 
         assert "Embedding model mismatch" in str(exc_info.value)
         assert "test-hash-embedder" in str(exc_info.value)  # what the test corpus was built with
@@ -205,14 +163,12 @@ class TestRetrievalChannels:
         The 'unauthorized_group' field on the Python candidate object is ignored;
         revalidation always uses PostgreSQL's authoritative group list.
         """
-        pg = PostgresStorageAdapter(settings=settings, engine=pg_engine)
-        retrieval = RetrievalService(settings=settings, postgres=pg)
-        active_rev_id = retrieval.resolve_active_revision_id("PV-DOC-001")
+        retrieval, revs = _service(settings, pg_engine)
+        pg = retrieval.postgres
+        active_rev_id = revs[0]
 
-        # 1. Fetch genuine element (use unaccented term matching the extracted PDF corpus)
-        real_elements = retrieval.search_lexical(
-            "controleur", access_groups=["technicians"], limit=1
-        )
+        # 1. Fetch a genuine element
+        real_elements = pg.search_lexical("controller", revs, ["technicians"], limit=1)
         assert len(real_elements) == 1
         genuine = real_elements[0]
 

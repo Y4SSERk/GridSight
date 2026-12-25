@@ -1,0 +1,86 @@
+# TLS termination in front of GridSight (docker-compose.yml, service `proxy`): the web UI at /,
+# the API under /api (prefix stripped: https://<site>/api/health reaches the API's /health).
+{
+	# No admin API: the configuration is this file, read at start.
+	admin off
+	servers {
+		# No HTTP/3: only the TCP ports are published, so browsers must not be told to try it.
+		protocols h1 h2
+	}
+}
+
+# Default `localhost` site: a one-year certificate from Caddy's local CA. The default lifetime is
+# 12 hours, and each renewal voids the exception accepted in the browser: a page left open then
+# fails to load the rest of its scripts ("Failed to fetch dynamically imported module").
+(tls_internal) {
+	tls {
+		issuer internal {
+			lifetime 8760h
+			sign_with_root
+		}
+	}
+	# No HSTS (the API sends it over HTTPS): browsers apply it to every port of a host, so it
+	# would force HTTPS on the other local sites of this machine.
+	header -Strict-Transport-Security
+}
+
+# GRIDSIGHT_SITE_ADDRESS set: Caddy picks the issuer (Let's Encrypt for a public DNS name).
+(tls_internal_or_acme) {
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+}
+
+# The site itself; its argument is an optional snippet setting the forwarded headers.
+(gridsight) {
+	# 3 photos of 8 MB at most per question (api/app.py), plus the form fields.
+	request_body {
+		max_size 30MB
+	}
+
+	# Caddy replaces any X-Forwarded-For sent by the client with the real client address
+	# (no trusted_proxies here), so the API's login lockout and audit log see the true IP. The
+	# web UI gets it too, and passes it on when somebody signs in there.
+	handle_path /api/* {
+		reverse_proxy api:8000 {
+			# Answers are streamed (NDJSON): forward each line as soon as it is written.
+			flush_interval -1
+			import {args[0]}
+		}
+	}
+
+	# Streamlit (its websocket is proxied as is).
+	handle {
+		reverse_proxy ui:8501 {
+			import {args[0]}
+		}
+	}
+
+	header {
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
+
+# Visitors as this proxy sees them.
+(direct_client) {
+}
+
+# Behind the tunnel every request comes from the `share` container over HTTP: take the visitor's
+# address from Cloudflare, or one attacker's failed sign-ins would lock everybody out.
+(tunnel_client) {
+	header_up X-Forwarded-For {header.Cf-Connecting-Ip}
+	header_up X-Forwarded-Proto https
+}
+
+{$GRIDSIGHT_SITE_ADDRESS:localhost} {
+	import tls_{$GRIDSIGHT_TLS:internal}
+	import gridsight direct_client
+}
+
+# Entry of the `share` service; port 8080 is not published, only containers here reach it.
+http://:8080 {
+	import gridsight tunnel_client
+}

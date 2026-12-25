@@ -4,9 +4,7 @@ Revision ID: 001
 Revises: None
 Create Date: 2026-11-22
 
-Creates the full GridSight relational schema per §4.1 of the engineering
-blueprint.  All tables are defined in M0 to establish a stable relational
-foundation; application code that populates them is built in later milestones.
+Creates the full GridSight relational schema.
 
 Tables created:
   - users
@@ -238,7 +236,7 @@ def upgrade() -> None:
     op.create_index("ix_elements_revision_id", "elements", ["revision_id"])
     op.create_index("ix_elements_element_id", "elements", ["element_id"])
 
-    # Add tsvector column and GIN index for French full-text search
+    # Add tsvector column and GIN index for full-text search (English since migration 005)
     op.execute("ALTER TABLE elements ADD COLUMN content_tsvector tsvector")
     op.execute("CREATE INDEX ix_elements_content_tsvector ON elements USING GIN (content_tsvector)")
 

@@ -53,54 +53,28 @@ class DocumentChunker:
 
     def _split_paragraph(self, base_chunk: ExtractedChunk, text: str) -> list[ExtractedChunk]:
         """Split a long paragraph into sentence-aligned sub-chunks."""
-        sentences = re.split(r"(?<=[.!?])\s+", text)
-        sub_chunks: list[ExtractedChunk] = []
-
-        current_parts: list[str] = []
+        groups: list[list[str]] = [[]]
         current_len = 0
-        sub_idx = 1
+        for sentence in re.split(r"(?<=[.!?])\s+", text):
+            if current_len + len(sentence) > self.max_chars_per_chunk and groups[-1]:
+                groups.append([])
+                current_len = 0
+            groups[-1].append(sentence)
+            current_len += len(sentence)
 
-        for sentence in sentences:
-            sentence_len = len(sentence)
-            if current_len + sentence_len > self.max_chars_per_chunk and current_parts:
-                part_text = " ".join(current_parts).strip()
-                sub_id = f"{base_chunk.element_id}-{_suffix(sub_idx)}"  # e.g. -a, -b
-                sub_chunks.append(
-                    ExtractedChunk(
-                        element_id=sub_id,
-                        element_type=base_chunk.element_type,
-                        page_number=base_chunk.page_number,
-                        content_text=part_text,
-                        structured_data=dict(base_chunk.structured_data),
-                        content_hash_sha256=hashlib.sha256(part_text.encode("utf-8")).hexdigest(),
-                    )
-                )
-                current_parts = [sentence]
-                current_len = sentence_len
-                sub_idx += 1
-            else:
-                current_parts.append(sentence)
-                current_len += sentence_len
-
-        if current_parts:
-            part_text = " ".join(current_parts).strip()
-            sub_id = (
-                f"{base_chunk.element_id}-{_suffix(sub_idx)}"
-                if sub_idx > 1
-                else base_chunk.element_id
-            )
-            sub_chunks.append(
-                ExtractedChunk(
-                    element_id=sub_id,
-                    element_type=base_chunk.element_type,
-                    page_number=base_chunk.page_number,
-                    content_text=part_text,
-                    structured_data=dict(base_chunk.structured_data),
-                    content_hash_sha256=hashlib.sha256(part_text.encode("utf-8")).hexdigest(),
-                )
+        def sub_chunk(idx: int, parts: list[str]) -> ExtractedChunk:
+            part_text = " ".join(parts).strip()
+            suffix = f"-{_suffix(idx)}" if len(groups) > 1 else ""  # e.g. -a, -b
+            return ExtractedChunk(
+                element_id=f"{base_chunk.element_id}{suffix}",
+                element_type=base_chunk.element_type,
+                page_number=base_chunk.page_number,
+                content_text=part_text,
+                structured_data=dict(base_chunk.structured_data),
+                content_hash_sha256=hashlib.sha256(part_text.encode("utf-8")).hexdigest(),
             )
 
-        return sub_chunks
+        return [sub_chunk(idx, parts) for idx, parts in enumerate(groups, start=1)]
 
     def _clean_text(self, text: str) -> str:
         """Normalize line breaks and repeated whitespace."""

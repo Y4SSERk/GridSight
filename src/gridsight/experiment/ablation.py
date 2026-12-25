@@ -1,7 +1,7 @@
 """3-way retrieval ablation experiment: no reranker vs pretrained vs fine-tuned.
 
-Evaluates retrieval quality on the held-out test split triplets, measuring
-MRR@3, Hit@1, and Hit@3, and logs all results to MLflow.
+Evaluates retrieval quality on the held-out test split triplets (MRR@3/@10, Hit@1/@3,
+Recall@5, nDCG@5) and, optionally, logs the results to MLflow.
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ class AblationCondition:
 
     name: str
     description: str
-    reranker_enabled: bool
 
 
 @dataclass
@@ -49,19 +48,35 @@ class AblationResult:
     recall_at_5: float = 0.0
     ndcg_at_5: float = 0.0
     mrr_at_10: float = 0.0
+    # Queries whose search raised: excluded from the metrics above (num_queries counts only the
+    # scored ones), so that a backend outage is reported as errors, not as a poor reranker.
+    failed_queries: int = 0
     per_query_details: list[dict[str, Any]] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, Any]:
+    def scores(self) -> dict[str, float]:
+        """The ranking metrics, or nothing when no query was scored (all searches failed):
+        0.0 would read as a real, poor score."""
+        if not self.num_queries:
+            return {}
         return {
-            "condition": self.condition,
-            "description": self.description,
             "mrr_at_3": self.mrr_at_3,
             "hit_at_1": self.hit_at_1,
             "hit_at_3": self.hit_at_3,
             "recall_at_5": self.recall_at_5,
             "ndcg_at_5": self.ndcg_at_5,
             "mrr_at_10": self.mrr_at_10,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        unscored = dict.fromkeys(
+            ("mrr_at_3", "hit_at_1", "hit_at_3", "recall_at_5", "ndcg_at_5", "mrr_at_10")
+        )
+        return {
+            "condition": self.condition,
+            "description": self.description,
+            **(self.scores() or unscored),  # null, not 0.0, when nothing was scored
             "num_queries": self.num_queries,
+            "failed_queries": self.failed_queries,
             "evaluation_duration_seconds": self.evaluation_duration_seconds,
         }
 
@@ -90,17 +105,14 @@ ABLATION_CONDITIONS: list[AblationCondition] = [
     AblationCondition(
         name="no_reranker",
         description="Baseline: RRF fusion only, no cross-encoder reranking",
-        reranker_enabled=False,
     ),
     AblationCondition(
         name="pretrained_reranker",
-        description="Pretrained BGE-Reranker-v2-m3 (no domain fine-tuning)",
-        reranker_enabled=True,
+        description="Pretrained cross-encoder (RERANKER_MODEL, no domain fine-tuning)",
     ),
     AblationCondition(
         name="finetuned_reranker",
-        description="BGE-Reranker-v2-m3 fine-tuned on knowledge-base domain triplets",
-        reranker_enabled=True,
+        description="The cross-encoder fine-tuned on knowledge-base domain triplets",
     ),
 ]
 
@@ -121,7 +133,7 @@ class AblationRunner:
     (plus MRR@3, Hit@1, Hit@3). Nothing is simulated:
 
     - no_reranker: RRF order (NoOpRerankerService).
-    - pretrained_reranker: the configured pretrained cross-encoder (BGE-Reranker-v2-m3).
+    - pretrained_reranker: the configured pretrained cross-encoder (RERANKER_MODEL).
     - finetuned_reranker: the fine-tuned checkpoint; skipped (and reported) when there is none.
     """
 
@@ -147,7 +159,6 @@ class AblationRunner:
 
     def _rerankers(self) -> tuple[dict[str, RerankerService], dict[str, str]]:
         from gridsight.retrieval.reranker import (
-            FineTunedRerankerService,
             NoOpRerankerService,
             SentenceTransformerRerankerService,
         )
@@ -160,8 +171,8 @@ class AblationRunner:
         skipped: dict[str, str] = {}
         ckpt = Path(self.checkpoint_path)
         if ckpt.is_dir() and (ckpt / "config.json").exists():
-            rerankers["finetuned_reranker"] = FineTunedRerankerService(
-                checkpoint_path=self.checkpoint_path, strict=True
+            rerankers["finetuned_reranker"] = SentenceTransformerRerankerService(
+                self.checkpoint_path
             )
         else:
             skipped["finetuned_reranker"] = f"no fine-tuned checkpoint at {self.checkpoint_path}"
@@ -195,6 +206,7 @@ class AblationRunner:
             ranks: list[int] = []
             ndcgs: list[float] = []
             per_query: list[dict[str, Any]] = []
+            failed = 0
             for triplet in test_triplets:
                 try:
                     retrieved = svc.search_hybrid(
@@ -204,11 +216,26 @@ class AblationRunner:
                         limit_per_channel=self.limit_per_channel,
                         top_k_rerank=self.top_k_retrieve,
                     )
-                except Exception as exc:
+                # A failed search is not a ranking result: it is counted and reported apart,
+                # never scored as "nothing retrieved".
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("AblationRunner: query failed: %s", exc)
-                    retrieved = []
-                ids = [el.element_id for el in retrieved]
-                relevant = {triplet.positive_element_id}
+                    failed += 1
+                    per_query.append(
+                        {
+                            "query": triplet.query[:80],
+                            "positive_id": triplet.positive_element_id,
+                            "error": f"{type(exc).__name__}: {exc}"[:200],
+                        }
+                    )
+                    continue
+                # Grouped datasets name elements DOCUMENT/ELEMENT (ids repeat across documents).
+                qualified = "/" in triplet.positive_element_id
+                ids = [
+                    f"{el.document_id}/{el.element_id}" if qualified else el.element_id
+                    for el in retrieved
+                ]
+                relevant = {triplet.positive_element_id, *triplet.also_relevant}
                 rank = first_relevant_rank(ids, relevant)
                 ranks.append(rank)
                 ndcgs.append(ndcg_at_k(ids, relevant, 5))
@@ -231,19 +258,28 @@ class AblationRunner:
                     hit_at_1=_frac(ranks, lambda r: r == 1),
                     hit_at_3=_frac(ranks, lambda r: 0 < r <= 3),
                     recall_at_5=_frac(ranks, lambda r: 0 < r <= 5),
-                    ndcg_at_5=round(sum(ndcgs) / n, 4),
+                    ndcg_at_5=round(sum(ndcgs) / n, 4) if n else 0.0,
                     mrr_at_10=_mrr(ranks, 10),
                     num_queries=n,
+                    failed_queries=failed,
                     evaluation_duration_seconds=round(time.monotonic() - start_time, 2),
                     per_query_details=per_query,
                 )
             )
 
-        best = max(results, key=lambda r: r.mrr_at_10)
+        # Conditions are compared only when each was scored on the whole test split: after a
+        # failed search they would be ranked on different queries.
+        failed_conditions = [r.condition for r in results if r.failed_queries]
+        best = (
+            max(results, key=lambda r: r.mrr_at_10).condition
+            if results and not failed_conditions
+            else ""
+        )
         return AblationReport(
             results=results,
-            best_condition=best.condition,
+            best_condition=best,
             metadata={
+                "conditions_with_failed_searches": failed_conditions,
                 "num_test_triplets": len(test_triplets),
                 "conditions_evaluated": len(results),
                 "conditions_skipped": skipped,
@@ -266,7 +302,7 @@ class MLflowExperimentLogger:
         ablation_report: AblationReport,
         experiment_name: str = "gridsight-m4-reranker-ablation",
     ) -> str:
-        """Log a complete M4 experiment run to MLflow.
+        """Log a complete reranker experiment run to MLflow.
 
         Returns the MLflow run ID.
         """
@@ -315,44 +351,36 @@ class MLflowExperimentLogger:
                             "ft_learning_rate": fine_tuning_result.get("learning_rate", 0),
                         }
                     )
-                    mlflow.log_metrics(
-                        {
-                            "ft_best_val_loss": fine_tuning_result.get("best_val_loss", 0),
-                            "ft_final_train_loss": fine_tuning_result.get("final_train_loss", 0),
-                            "ft_duration_seconds": fine_tuning_result.get(
-                                "training_duration_seconds", 0
-                            ),
-                        }
-                    )
+                    ft_metrics = {
+                        "ft_duration_seconds": fine_tuning_result.get(
+                            "training_duration_seconds", 0
+                        ),
+                    }
+                    # No validation split, no score: nothing is logged rather than a fake 0.
+                    if fine_tuning_result.get("best_val_score") is not None:
+                        ft_metrics["ft_best_val_score"] = fine_tuning_result["best_val_score"]
+                    mlflow.log_metrics(ft_metrics)
 
-                    # Per-epoch metrics (val_score from the CERerankingEvaluator callback)
+                    # Per-epoch validation scores (CERerankingEvaluator callback)
                     for m in fine_tuning_result.get("metrics_history", []):
-                        epoch = int(m.get("epoch", 0))
-                        step_metrics: dict[str, float] = {}
-                        for key in (
-                            "train_loss",
-                            "val_loss",
-                            "accuracy",
-                            "val_score",
-                            "best_val_score_so_far",
-                        ):
-                            if key in m:
-                                step_metrics[f"ft_{key}"] = float(m[key])
-                        if step_metrics:
-                            mlflow.log_metrics(step_metrics, step=epoch)
+                        mlflow.log_metrics(
+                            {
+                                f"ft_{key}": float(m[key])
+                                for key in ("val_score", "best_val_score_so_far")
+                                if key in m
+                            },
+                            step=int(m.get("epoch", 0)),
+                        )
 
                 # 3. Log ablation results (all metrics including extended ones)
                 for result in ablation_report.results:
                     prefix = f"ablation_{result.condition}"
+                    # A condition with no scored query logs its counts only, no 0.0 scores.
                     mlflow.log_metrics(
                         {
-                            f"{prefix}_mrr_at_3": result.mrr_at_3,
-                            f"{prefix}_hit_at_1": result.hit_at_1,
-                            f"{prefix}_hit_at_3": result.hit_at_3,
-                            f"{prefix}_recall_at_5": result.recall_at_5,
-                            f"{prefix}_ndcg_at_5": result.ndcg_at_5,
-                            f"{prefix}_mrr_at_10": result.mrr_at_10,
+                            **{f"{prefix}_{k}": v for k, v in result.scores().items()},
                             f"{prefix}_num_queries": result.num_queries,
+                            f"{prefix}_failed_queries": result.failed_queries,
                         }
                     )
 
@@ -360,15 +388,13 @@ class MLflowExperimentLogger:
 
                 # 4. Log dataset and report as artifacts
                 with tempfile.TemporaryDirectory() as tmpdir:
-                    dataset_path = f"{tmpdir}/triplet_dataset.json"
-                    with open(dataset_path, "w", encoding="utf-8") as f:
-                        f.write(dataset.to_json())
-                    mlflow.log_artifact(dataset_path, artifact_path="m4_data")
+                    dataset_path = Path(tmpdir) / "triplet_dataset.json"
+                    dataset_path.write_text(dataset.to_json(), encoding="utf-8")
+                    mlflow.log_artifact(str(dataset_path), artifact_path="m4_data")
 
-                    report_path = f"{tmpdir}/ablation_report.json"
-                    with open(report_path, "w", encoding="utf-8") as f:
-                        f.write(ablation_report.to_json())
-                    mlflow.log_artifact(report_path, artifact_path="m4_data")
+                    report_path = Path(tmpdir) / "ablation_report.json"
+                    report_path.write_text(ablation_report.to_json(), encoding="utf-8")
+                    mlflow.log_artifact(str(report_path), artifact_path="m4_data")
 
             return run_id
         finally:

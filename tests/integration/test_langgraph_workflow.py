@@ -20,7 +20,7 @@ class TestLangGraphWorkflow:
         """Prohibited commands are blocked deterministically without retrieval or LLM calls."""
         orchestrator = WorkflowOrchestrator(settings=settings)
 
-        query = "Merci de basculer le contrôleur A immédiatement."
+        query = "Please switch off inverter INV-01 immediately."
         state = orchestrator.run(
             query=query,
             user_id=SEEDED_TECH_ID,
@@ -29,14 +29,14 @@ class TestLangGraphWorkflow:
         )
 
         assert state["is_blocked"] is True
-        assert "REFUS DE SÉCURITÉ" in state["final_response"]
+        assert "SAFETY REFUSAL" in state["final_response"]
         assert "retrieved_evidence" not in state or state["retrieved_evidence"] == []
 
     def test_workflow_decision_support_document_retrieval(self, settings, pg_engine):
         """Technical diagnostic queries execute hybrid retrieval, RRF, and citation verification."""
         orchestrator = WorkflowOrchestrator(settings=settings)
 
-        query = "Que faire en cas d'alerte critique AL-01 sur la centrale ?"
+        query = "What should I do on critical alarm AL-01 at the plant?"
         state = orchestrator.run(
             query=query,
             user_id=SEEDED_TECH_ID,
@@ -56,7 +56,7 @@ class TestLangGraphWorkflow:
         """Queries referencing past interventions trigger MCP tools to fetch maintenance history."""
         orchestrator = WorkflowOrchestrator(settings=settings)
 
-        query = "Consulter l'historique des incidents passés sur PV-SITE-01"
+        query = "Show the maintenance history of PV-SITE-01"
         state = orchestrator.run(
             query=query,
             user_id=SEEDED_TECH_ID,
@@ -73,7 +73,7 @@ class TestLangGraphWorkflow:
         """Ticket creation queries pause at draft stage and generate signed HMAC approval tokens."""
         orchestrator = WorkflowOrchestrator(settings=settings)
 
-        query = "Créer un ticket pour le remplacement du disque B03"
+        query = "Create a ticket to replace string fuse B03"
         state = orchestrator.run(
             query=query,
             user_id=SEEDED_TECH_ID,
@@ -88,4 +88,4 @@ class TestLangGraphWorkflow:
         assert appr["equipment_id"] == "PV-SITE-01"
         assert len(appr["token"]) >= 40
         assert appr["approval_id"] is not None
-        assert "Aucun ticket n'a été créé" in state["final_response"]
+        assert "No ticket has been created" in state["final_response"]

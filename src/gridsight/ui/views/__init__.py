@@ -1,1 +1,1 @@
-"""Page scripts registered with st.navigation by ui/app.py."""
+"""Streamlit page scripts registered with st.navigation by ui/app.py."""

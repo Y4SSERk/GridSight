@@ -1,14 +1,14 @@
-"""MinIO object storage adapter for PDFs, figure assets, and inspection uploads."""
+"""MinIO object storage adapter for source PDFs and extracted figures."""
 
 from __future__ import annotations
 
 import io
-from datetime import timedelta
 from pathlib import Path
 
 import urllib3
 from minio import Minio
 from minio.deleteobjects import DeleteObject
+from minio.error import S3Error
 
 from gridsight.config import Settings, get_settings
 
@@ -23,7 +23,7 @@ def _http_client() -> urllib3.PoolManager:
 
 
 class MinIOStorageAdapter:
-    """Manages document binaries, extracted figures, and presigned URLs in MinIO/S3."""
+    """Stores document binaries and extracted figures in MinIO/S3."""
 
     BUCKET_DOCUMENTS = "gridsight-documents"
 
@@ -90,27 +90,19 @@ class MinIOStorageAdapter:
         return object_name
 
     def object_exists(self, object_name: str, bucket_name: str | None = None) -> bool:
-        """Check if an object exists in MinIO."""
+        """Check if an object exists in MinIO.
+
+        Only "not found" answers mean False. Any other failure (MinIO down, bad credentials)
+        raises: reporting it as a missing object would hide the real cause.
+        """
         bucket = bucket_name or self.BUCKET_DOCUMENTS
         try:
             self.client.stat_object(bucket_name=bucket, object_name=object_name)
             return True
-        except Exception:
-            return False
-
-    def get_presigned_url(
-        self,
-        object_name: str,
-        bucket_name: str | None = None,
-        expires_seconds: int = 3600,
-    ) -> str:
-        """Generate a time-limited presigned GET URL for secure asset retrieval."""
-        bucket = bucket_name or self.BUCKET_DOCUMENTS
-        return self.client.presigned_get_object(
-            bucket_name=bucket,
-            object_name=object_name,
-            expires=timedelta(seconds=expires_seconds),
-        )
+        except S3Error as exc:
+            if exc.code in {"NoSuchKey", "NoSuchBucket", "NoSuchObject"}:
+                return False
+            raise
 
     def download_bytes(self, object_name: str, bucket_name: str | None = None) -> bytes:
         """Download object content as raw bytes."""

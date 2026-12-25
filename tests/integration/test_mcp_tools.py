@@ -53,8 +53,8 @@ class TestMaintenanceMCPTools:
 
         user_id = SEEDED_TECH_ID
         equipment_id = "PV-SITE-01"
-        title = f"Alerte AL-01 : Remplacement jarretière optique FC {uuid4().hex[:8]}"
-        description = "Perte de redondance constatée sur fabric A. Remplacement planifié."
+        title = f"Alarm AL-01: replace the DC string connector {uuid4().hex[:8]}"
+        description = "Insulation fault found on string 3. Replacement scheduled."
 
         # 1. Create approval request
         appr_id, token = approval_mgr.create_approval_request(
@@ -84,7 +84,7 @@ class TestMaintenanceMCPTools:
         # 3. Attempt to reuse the SAME approval token -> MUST BE REJECTED (single-use guarantee)
         reuse_result = service.create_ticket(
             equipment_id=equipment_id,
-            title="Titre différent avec même token",
+            title="Different title with the same token",
             description="Tentative de rejeu",
             approval_token=token,
             approval_id=str(appr_id),
@@ -103,8 +103,8 @@ class TestMaintenanceMCPTools:
 
         user_id = SEEDED_TECH_ID
         equipment_id = "PV-SITE-01"
-        title = f"Incident disque B03 secteur défectueux {uuid4().hex[:8]}"
-        description = "Présence de pré-alerte SMART sur le slot B03."
+        title = f"Incident: string fuse B03 blown {uuid4().hex[:8]}"
+        description = "String fuse B03 blown after an insulation fault."
 
         # First submission
         appr1, tok1 = approval_mgr.create_approval_request(

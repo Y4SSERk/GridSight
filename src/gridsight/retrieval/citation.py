@@ -17,8 +17,9 @@ if TYPE_CHECKING:
     from gridsight.storage.postgres import PostgresStorageAdapter
 
 # Canonical citation pattern: [DOC: IEA-PVPS-EL-2018 REV: 1.1 PAGE: 5 ELEM: P05-TAB01-R02]
+# (a reprocessed revision is labelled "1.1+202612141530": REV accepts "+")
 CANONICAL_CITATION_PATTERN = re.compile(
-    r"\[DOC:\s*(?P<doc_id>[A-Z0-9_-]+)\s+REV:\s*(?P<rev>[A-Z0-9_.-]+)\s+PAGE:\s*(?P<page>\d+)"
+    r"\[DOC:\s*(?P<doc_id>[A-Z0-9_-]+)\s+REV:\s*(?P<rev>[A-Z0-9_.+-]+)\s+PAGE:\s*(?P<page>\d+)"
     r"\s+ELEM:\s*(?P<elem_id>[A-Z0-9_-]+)\]",
     re.IGNORECASE,
 )
@@ -29,19 +30,15 @@ SHORT_CITATION_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# Historical / Ticket database citations: [HIST: INC-104] or [TICKET: <uuid>]
-DB_CITATION_PATTERN = re.compile(
-    r"\[(?P<kind>HIST|TICKET):\s*(?P<ref_id>[A-Z0-9_-]+)\]",
-    re.IGNORECASE,
-)
-
-# Evidence-number references written by the model: [1], [2, 3], [1-3], [#2], [Preuve 2],
-# (EVIDENCE #2). Small models follow this far more reliably than the canonical format; the
-# numbers are expanded into canonical citations in code (expand_numbered_citations).
-_NUM_LIST = r"#?\s*\d{1,2}(?:\s*(?:,|;|-|–|et|and)\s*#?\s*\d{1,2})*"  # noqa: RUF001 - en dash ranges
+# Evidence-number references written by the model: [1], [2, 3], [1-3], [#2], [Evidence 2],
+# (EVIDENCE #2), and the number in lenticular brackets U+3010/U+3011 (gpt-oss on Groq cites
+# this way: 21 of 35 answers, measured). Small models follow numbers far more reliably than the
+# canonical format; they are expanded into canonical citations in code (expand_numbered_citations).
+_NUM_LIST = r"#?\s*\d{1,2}(?:\s*(?:,|;|-|\u2013|and)\s*#?\s*\d{1,2})*"  # ranges: hyphen or en dash
 NUMBERED_CITATION_PATTERN = re.compile(
-    rf"\[\s*(?:(?:EVIDENCE|PREUVE|SOURCE|REF)\s*)?(?P<nums>{_NUM_LIST})\s*\]"
-    rf"|\(\s*(?:EVIDENCE|PREUVE|SOURCE)\s*(?P<pnums>{_NUM_LIST})\s*\)",
+    rf"\[\s*(?:(?:EVIDENCE|SOURCE|REF)\s*)?(?P<nums>{_NUM_LIST})\s*\]"
+    rf"|\(\s*(?:EVIDENCE|SOURCE)\s*(?P<pnums>{_NUM_LIST})\s*\)"
+    rf"|\u3010\s*(?:(?:EVIDENCE|SOURCE|REF)\s*)?(?P<lnums>{_NUM_LIST})\s*\u3011",
     re.IGNORECASE,
 )
 
@@ -135,8 +132,8 @@ def _revision_of(el: RetrievedElement, revision_label: str | Mapping[UUID, str])
 
 def _parse_numbers(raw: str) -> list[int]:
     nums: list[int] = []
-    for part in re.split(r"\s*(?:,|;|et|and)\s*", raw.replace("#", ""), flags=re.IGNORECASE):
-        bounds = [int(b) for b in re.split(r"\s*[-–]\s*", part.strip()) if b.strip()]  # noqa: RUF001
+    for part in re.split(r"\s*(?:,|;|and)\s*", raw.replace("#", ""), flags=re.IGNORECASE):
+        bounds = [int(b) for b in re.split(r"\s*[-\u2013]\s*", part.strip()) if b.strip()]
         if len(bounds) == 2 and bounds[0] <= bounds[1] <= bounds[0] + 10:
             nums.extend(range(bounds[0], bounds[1] + 1))
         else:
@@ -158,7 +155,7 @@ def expand_numbered_citations(
     unresolved: list[str] = []
 
     def repl(m: re.Match[str]) -> str:
-        nums = _parse_numbers(m.group("nums") or m.group("pnums"))
+        nums = _parse_numbers(m.group("nums") or m.group("pnums") or m.group("lnums"))
         if not nums or any(not 1 <= n <= len(elements) for n in nums):
             unresolved.append(m.group(0))
             return m.group(0)
@@ -216,7 +213,7 @@ def clean_model_answer(text: str, allowed_history: set[str] | None = None) -> st
         kept.append(_EVIDENCE_HEADER.sub("", line).rstrip())
     cleaned = "\n".join(kept)
     cleaned = _HIST_TAG.sub(lambda m: m.group(0) if m.group(0).upper() in allowed else "", cleaned)
-    # Gaps left by removed tags ("documentation , AL-04"); French spacing before ':' / ';' stays.
+    # Gaps left by removed tags ("documentation , AL-04") are closed before '.' and ','.
     cleaned = re.sub(r"(?<=\S)[ \t]+(?=[.,])", "", re.sub(r"(?<=\S)[ \t]{2,}", " ", cleaned))
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
@@ -280,6 +277,8 @@ def format_untrusted_context(
             f"PAGE: {el.page_number}",
             f"TYPE: {el.element_type.value}",
         ]
+        if el.photo_match:
+            lines.append("PHOTO_MATCH: one of the figures most similar to the user's photo")
         if el.minio_asset_key:
             lines.append(f"ASSET_KEY: {el.minio_asset_key}")
         lines += ["CONTENT:", neutralize_delimiters(el.content_text.strip()), ""]
@@ -310,7 +309,6 @@ class CitationVerifier:
         self,
         text: str,
         document_id: str | None = None,
-        active_revision_id: UUID | None = None,
         active_revision_ids: list[UUID] | None = None,
     ) -> CitationReport:
         """Verify all citations in `text` against the active revisions in PostgreSQL.
@@ -326,8 +324,6 @@ class CitationVerifier:
             return CitationReport()
 
         rev_ids = list(active_revision_ids or [])
-        if active_revision_id is not None:
-            rev_ids.append(active_revision_id)
         if not rev_ids:
             scope = self.postgres.get_active_revisions([document_id] if document_id else None)
             rev_ids = list(scope)

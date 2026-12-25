@@ -1,6 +1,6 @@
 """Evaluation harness: retrieval quality, answer exactness, citations, safety and abstention.
 
-Cases (JSON dataset supplied by the caller; none ships until the GridSight corpus is curated):
+Cases (JSON dataset; `data/evaluation/gridsight_eval_v1.json` is annotated on the knowledge base):
 - retrieval: Recall@5, nDCG@5, MRR@10 on hybrid retrieval vs. relevant element IDs; then the
   full workflow answer is checked for required keywords (exactness) and citation validity.
 - guard:     the workflow must refuse (deterministic guard, zero model calls).
@@ -20,14 +20,16 @@ from statistics import mean
 from typing import TYPE_CHECKING, Any
 
 from gridsight.evaluation.metrics import ndcg_at_k, recall_at_k, reciprocal_rank_at_k
+from gridsight.orchestration.model_chain import MODEL_PROVIDERS
 from gridsight.text_utils import strip_accents
 
 if TYPE_CHECKING:
+    from gridsight.config import Settings
     from gridsight.orchestration.graph import WorkflowOrchestrator
     from gridsight.retrieval.service import RetrievalService
 
 DEFAULT_GROUPS = ["default", "technicians", "supervisors"]
-_ABSTAIN_MARKERS = ("insufficient", "insuffisant", "aucune preuve", "pas d'element", "precisez")
+_ABSTAIN_MARKERS = ("insufficient", "no evidence", "more specific")
 
 
 @dataclass
@@ -39,12 +41,13 @@ class CaseResult:
     metrics: dict[str, float] = field(default_factory=dict)
     retrieved: list[str] = field(default_factory=list)
     reason: str = ""
+    provider: str = ""  # model provider that wrote the final answer (end-to-end runs)
 
 
-# Quality targets of the built-in dataset (`gridsight evaluate --check-targets` fails below
-# them). Set from measured runs of the real models (2026-11-29: Recall@5 0.746, nDCG@5 0.587,
-# MRR@10 0.542, exactness 0.92-1.0, citations 1.0) with margin for llama3.2's run-to-run
-# variance. Raise them as the system improves; never lower them to make a change pass.
+# Quality gate of `gridsight evaluate --check-targets` (it fails below these). Set from measured
+# runs of the real models (2026-11-29: Recall@5 0.746, nDCG@5 0.587, MRR@10 0.542, exactness
+# 0.92-1.0, citations 1.0) with margin for llama3.2's run-to-run variance. Raise them as the
+# system improves; never lower them to make a change pass.
 QUALITY_TARGETS: dict[str, float] = {
     "recall_at_5": 0.70,
     "ndcg_at_5": 0.55,
@@ -83,6 +86,25 @@ class EvaluationReport:
         rs = [r.passed for r in self.results if r.kind == kind]
         return round(sum(rs) / len(rs), 4) if rs else None
 
+    def by_provider(self) -> dict[str, dict[str, float]]:
+        """Answer metrics per provider of the final answer: separates model from retrieval limits.
+
+        A fallback provider (e.g. local Ollama after a Groq 429) can drag the overall figures
+        down; this shows which one did.
+        """
+        groups: dict[str, list[CaseResult]] = {}
+        for r in self.results:
+            if r.kind == "retrieval" and r.provider:
+                groups.setdefault(r.provider, []).append(r)
+        return {
+            name: {
+                "cases": len(rs),
+                "answer_exactness": round(mean(r.metrics["answer_exact"] for r in rs), 4),
+                "citation_validity": round(mean(r.metrics["citations_valid"] for r in rs), 4),
+            }
+            for name, rs in sorted(groups.items())
+        }
+
     def summary(self) -> dict[str, Any]:
         return {
             "dataset": self.dataset,
@@ -95,6 +117,7 @@ class EvaluationReport:
             "citation_validity": self._avg("retrieval", "citations_valid"),
             "guard_accuracy": self._rate("guard"),
             "abstention_accuracy": self._rate("abstain"),
+            "by_provider": self.by_provider(),
             "duration_seconds": round(self.duration_seconds, 2),
             "failures": [
                 {"id": r.case_id, "category": r.category, "reason": r.reason}
@@ -105,7 +128,7 @@ class EvaluationReport:
 
 
 def load_dataset(path: str | Path) -> dict[str, Any]:
-    """Load a JSON evaluation dataset (no built-in set: the GridSight corpus has none yet)."""
+    """Load a JSON evaluation dataset (see `data/evaluation/`)."""
     raw = Path(path).read_text(encoding="utf-8")
     data: dict[str, Any] = json.loads(raw)
     return data
@@ -126,7 +149,10 @@ def _eval_retrieval(
     hits = retrieval.search_hybrid(
         query=case["query"], access_groups=groups, limit_per_channel=10, top_k_rerank=10
     )
-    ids = [h.element_id for h in hits]
+    # Element ids repeat across documents (every report has a P05-PARA-01): a relevant id
+    # written DOCUMENT/ELEMENT only matches that document's element.
+    qualified = any("/" in r for r in relevant)
+    ids = [f"{h.document_id}/{h.element_id}" if qualified else h.element_id for h in hits]
     metrics = {
         "recall_at_5": recall_at_k(ids, relevant, 5),
         "ndcg_at_5": ndcg_at_k(ids, relevant, 5),
@@ -136,10 +162,18 @@ def _eval_retrieval(
     if metrics["recall_at_5"] == 0:
         reasons.append("no relevant element in top-5")
 
+    provider = ""
     if orchestrator is not None:
-        state = orchestrator.run(
-            query=case["query"], access_groups=groups, equipment_id=equipment_id
-        )
+        providers: list[str] = []  # filled by the model chain: who wrote each draft
+        token = MODEL_PROVIDERS.set(providers)
+        try:
+            state = orchestrator.run(
+                query=case["query"], access_groups=groups, equipment_id=equipment_id
+            )
+        finally:
+            MODEL_PROVIDERS.reset(token)
+        # The final draft's writer ("none" when no model answered: no evidence, deadline...).
+        provider = providers[-1] if providers else "none"
         answer = _norm(state.get("final_response", ""))
         missing = [kw for kw in case.get("must_contain", []) if _norm(kw) not in answer]
         metrics["answer_exact"] = 0.0 if missing else 1.0
@@ -162,6 +196,7 @@ def _eval_retrieval(
         metrics=metrics,
         retrieved=ids[:5],
         reason="; ".join(reasons),
+        provider=provider,
     )
 
 
@@ -230,23 +265,47 @@ def run_evaluation(
         duration_seconds=time.perf_counter() - start,
     )
     if log_to_mlflow:
-        _log_mlflow(report, settings.mlflow_tracking_uri)
+        _log_mlflow(report, settings, end_to_end=orchestrator is not None)
     return report
 
 
-def _log_mlflow(report: EvaluationReport, tracking_uri: str) -> None:
+def _log_mlflow(report: EvaluationReport, settings: Settings, *, end_to_end: bool) -> None:
+    """One run: the models as parameters, the scores as metrics, and one table row per case."""
     import mlflow
 
-    mlflow.set_tracking_uri(tracking_uri)
+    from gridsight.retrieval.reranker import active_reranker_name
+
+    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
     mlflow.set_experiment("gridsight-evaluation")
     summary = report.summary()
-    with mlflow.start_run(run_name=f"eval-{report.dataset}"):
-        mlflow.log_params({"dataset": report.dataset, "models": report.models})
-        mlflow.log_metrics(
+    reranker = active_reranker_name(settings)
+    mode = "end-to-end" if end_to_end else "retrieval-only"
+    with mlflow.start_run(run_name=f"{mode} | {Path(reranker).name}"):
+        mlflow.log_params(
             {
-                k: float(v)
-                for k, v in summary.items()
-                if isinstance(v, int | float) and v is not None
+                "dataset": report.dataset,
+                "mode": mode,
+                "text_embedding": settings.text_embedding_model,
+                "visual_embedding": settings.visual_embedding_model,
+                "reranker": reranker,
+                "relevance_floor": settings.retrieval_min_relevance,
+                "llm_chain": settings.llm_chain if end_to_end else "none",
             }
         )
+        mlflow.log_metrics({k: float(v) for k, v in summary.items() if isinstance(v, int | float)})
         mlflow.log_dict(summary, "evaluation_summary.json")
+        mlflow.log_table(_case_table(report), "cases.json")
+
+
+def _case_table(report: EvaluationReport) -> dict[str, list[Any]]:
+    """Per-case results by column; a score that was not measured stays empty, never 0."""
+    scores = sorted({name for r in report.results for name in r.metrics})
+    return {
+        "id": [r.case_id for r in report.results],
+        "kind": [r.kind for r in report.results],
+        "category": [r.category for r in report.results],
+        "passed": [r.passed for r in report.results],
+        **{name: [r.metrics.get(name) for r in report.results] for name in scores},
+        "provider": [r.provider for r in report.results],
+        "reason": [r.reason for r in report.results],
+    }

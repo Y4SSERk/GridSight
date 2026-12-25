@@ -21,10 +21,10 @@ pytestmark = pytest.mark.unit
 
 
 def test_extract_technical_identifiers():
-    """Extracts fault codes, slots, switches, procedures, and table rows correctly."""
+    """Extracts fault codes, fuses, equipment, procedures, and table rows correctly."""
     query = (
-        "En cas d'alarme AL-01 ou AL-02 sur le disque B03, vérifier le switch INV-01 "
-        "et le contrôleur CTRL-B selon PROC-PV-01 et l'incident INC-104 (réf P05-TAB01-R02)."
+        "On alarm AL-01 or AL-02 on fuse B03, check inverter INV-01 "
+        "and combiner box CB-02 per PROC-PV-01 and incident INC-104 (ref P05-TAB01-R02)."
     )
     identifiers = extract_technical_identifiers(query)
 
@@ -32,18 +32,18 @@ def test_extract_technical_identifiers():
     assert "AL-02" in identifiers
     assert "B03" in identifiers
     assert "INV-01" in identifiers
-    assert "CTRL-B" in identifiers
+    assert "CB-02" in identifiers
     assert "PROC-PV-01" in identifiers
     assert "INC-104" in identifiers
     assert "P05-TAB01-R02" in identifiers
 
     # Case-insensitivity & normalization
-    lower_query = "erreur al-05 détectée sur b01"
+    lower_query = "error al-05 detected on b01"
     lower_identifiers = extract_technical_identifiers(lower_query)
     assert lower_identifiers == ["AL-05", "B01"]
 
     # Plain query with no codes returns empty list
-    plain_query = "Comment redémarrer la centrale PV en toute sécurité ?"
+    plain_query = "How do I restart the PV plant safely?"
     assert extract_technical_identifiers(plain_query) == []
 
 
@@ -54,7 +54,7 @@ def test_postgres_lexical_empty_access_groups_returns_empty():
 
     rev_id = uuid4()
     # Empty access groups
-    res1 = adapter.search_lexical("contrôleur", rev_id, access_groups=[])
+    res1 = adapter.search_lexical("controller", rev_id, access_groups=[])
     assert res1 == []
 
     # Empty query

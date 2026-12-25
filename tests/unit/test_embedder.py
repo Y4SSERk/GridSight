@@ -8,13 +8,17 @@ from gridsight.ingestion import embedder as embedder_mod
 from gridsight.ingestion.embedder import SentenceTransformerEmbeddingService
 
 
+@pytest.fixture(autouse=True)
+def _ignore_free_ram(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test here loads a real model (fakes or failing loaders): this machine's free memory,
+    checked before a model load, must not decide them."""
+    monkeypatch.setattr(embedder_mod, "_check_ram", lambda **_: None)
+
+
 @pytest.mark.unit
-def test_factory_returns_shared_service_for_configured_models(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_factory_returns_shared_service_for_configured_models() -> None:
     from unittest.mock import MagicMock
 
-    monkeypatch.setattr(embedder_mod, "_check_ram", lambda **_: None)
     embedder_mod._shared_service.cache_clear()
     settings = MagicMock(
         text_embedding_model="BAAI/bge-m3",
@@ -210,3 +214,107 @@ def test_merge_task_lora_skips_models_using_several_tasks() -> None:
     before = model.encode(["x"])
     assert embedder_mod.merge_task_lora(model) is False
     np.testing.assert_allclose(model.encode(["x"]), before)
+
+
+def _jina_layout_model(task: int = 1):  # type: ignore[no-untyped-def]
+    """Embedding + linear layers carrying Jina's own LoRA layout (lora_A/lora_B, swap, scaling).
+
+    `lora_forward` is a copy of Jina's (xlm-roberta-flash-implementation): it builds the whole
+    adapted matrix on every call, and counts the calls.
+    """
+    import torch
+    from torch import nn
+    from torch.nn.utils import parametrize
+
+    class JinaLora(nn.Module):
+        calls = 0
+
+        def __init__(self, fan_in: int, fan_out: int, layer_type: str) -> None:
+            super().__init__()
+            emb = layer_type == "embedding"
+            self.swap = (lambda x: (x[1], x[0])) if emb else (lambda x: x)
+            rank = 2
+            if emb:
+                self.lora_A = nn.Parameter(torch.randn(3, fan_in, rank) * 0.1)
+                self.lora_B = nn.Parameter(torch.randn(3, rank, fan_out) * 0.1)
+            else:
+                self.lora_A = nn.Parameter(torch.randn(3, rank, fan_in) * 0.1)
+                self.lora_B = nn.Parameter(torch.randn(3, fan_out, rank) * 0.1)
+            self.scaling = 1 / rank
+            self.dropout_fn = lambda x: x
+
+        def lora_forward(self, x, current_task):  # type: ignore[no-untyped-def]
+            JinaLora.calls += 1
+            return (
+                x
+                + torch.matmul(
+                    *self.swap(
+                        (self.lora_B[current_task], self.dropout_fn(self.lora_A[current_task]))
+                    )
+                ).view(x.shape)
+                * self.scaling
+            )
+
+        def forward(self, x):  # type: ignore[no-untyped-def]
+            return x
+
+    class Model(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.emb = nn.Embedding(10, 4)  # 10 rows: several merge slices once patched to 3
+            self.lin = nn.Linear(4, 3)
+            parametrize.register_parametrization(self.emb, "weight", JinaLora(10, 4, "embedding"))
+            parametrize.register_parametrization(self.lin, "weight", JinaLora(4, 3, "linear"))
+
+        def encode(self, texts, normalize_embeddings=True):  # type: ignore[no-untyped-def]
+            ids = torch.arange(len(texts)) % 10
+            lora_e = self.emb.parametrizations.weight[0]
+            lora_l = self.lin.parametrizations.weight[0]
+            with torch.no_grad():
+                x = nn.functional.embedding(ids, lora_e.lora_forward(self.emb.weight, task))
+                w = lora_l.lora_forward(self.lin.weight, task)
+                return nn.functional.linear(x, w, self.lin.bias).numpy()
+
+    torch.manual_seed(1)
+    return Model(), JinaLora
+
+
+def test_merge_task_lora_merges_jina_layout_slice_by_slice(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import numpy as np
+
+    monkeypatch.setattr(embedder_mod, "_MERGE_ROWS", 3)
+    model, lora_cls = _jina_layout_model()
+    texts = [f"t{i}" for i in range(10)]
+    before = model.encode(texts)
+    lora_cls.calls = 0
+    assert embedder_mod.merge_task_lora(model) is True
+    # Neither the task probe nor the merge built a whole adapted matrix through lora_forward.
+    assert lora_cls.calls == 0
+    np.testing.assert_allclose(model.encode(texts), before, rtol=1e-6, atol=1e-7)
+
+
+def test_light_unmerged_reference_is_bit_identical_to_jina() -> None:
+    import numpy as np
+
+    model, _ = _jina_layout_model()
+    texts = [f"t{i}" for i in range(10)]
+    expected = model.encode(texts)
+    np.testing.assert_array_equal(embedder_mod._encode_unmerged_light(model, texts), expected)
+
+
+def test_word_table_takes_half_the_memory_and_still_gives_float32_rows(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import torch
+
+    monkeypatch.setattr(embedder_mod, "_MERGE_ROWS", 3)
+    model, _ = _jina_layout_model()
+    assert embedder_mod.merge_task_lora(model) is True
+    before = model.emb(torch.arange(10))
+    embedder_mod.store_word_table_in_half(model)
+
+    assert model.emb.parametrizations.weight.original.dtype == torch.float16
+    assert model.lin.parametrizations.weight.original.dtype == torch.float32
+    # Jina's code types its buffers after the layer's first parameter.
+    assert next(model.emb.parameters()).dtype == torch.float32
+    rows = model.emb(torch.arange(10))
+    assert rows.dtype == torch.float32
+    torch.testing.assert_close(rows, before, rtol=2e-3, atol=1e-4)

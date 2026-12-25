@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -31,25 +31,15 @@ class FineTuningResult:
     num_val_triplets: int
     epochs: int
     learning_rate: float
-    best_val_loss: float
-    final_train_loss: float
+    # Best validation MRR@3 of the CERerankingEvaluator (higher is better); None without a
+    # validation split. CrossEncoder.fit reports no training loss, so none is recorded.
+    best_val_score: float | None
     training_duration_seconds: float
     output_path: str | None = None
     metrics_history: list[dict[str, float]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "model_name": self.model_name,
-            "num_train_triplets": self.num_train_triplets,
-            "num_val_triplets": self.num_val_triplets,
-            "epochs": self.epochs,
-            "learning_rate": self.learning_rate,
-            "best_val_loss": self.best_val_loss,
-            "final_train_loss": self.final_train_loss,
-            "training_duration_seconds": self.training_duration_seconds,
-            "output_path": self.output_path,
-            "metrics_history": self.metrics_history,
-        }
+        return asdict(self)
 
 
 class RerankerFineTuner:
@@ -92,7 +82,7 @@ class RerankerFineTuner:
         scores the validation set; the best checkpoint is saved automatically by
         SentenceTransformers to ``output_path``.
 
-        Returns a FineTuningResult with populated metrics_history and best_val_loss.
+        Returns a FineTuningResult with the per-epoch validation scores.
         """
         import torch
         from sentence_transformers import CrossEncoder, InputExample
@@ -165,12 +155,8 @@ class RerankerFineTuner:
         output_path.mkdir(parents=True, exist_ok=True)
 
         # --- Train ---
-        # CrossEncoder.fit callback: Callable[[float, int, int], None] = (score, epoch, steps)
-        # The parameter is typed as non-optional, so we cast None explicitly when
-        # there is no evaluator to satisfy Mypy without using Any on the whole call.
-        from typing import cast as _cast
-
-        fit_callback: Any = _cast("Any", _epoch_callback if evaluator else None)
+        # CrossEncoder.fit types `callback` (score, epoch, steps) as non-optional; without an
+        # evaluator there is nothing to report, hence None.
         model.fit(
             train_dataloader=train_dataloader,
             evaluator=cast("Any", evaluator),
@@ -178,12 +164,13 @@ class RerankerFineTuner:
             warmup_steps=max(1, int(len(train_dataloader) * 0.1)),
             output_path=str(output_path),
             optimizer_params={"lr": learning_rate},
-            callback=fit_callback,
+            callback=cast("Any", _epoch_callback if evaluator else None),
             show_progress_bar=False,
         )
 
         duration = time.monotonic() - start_time
 
+        best = round(best_val_score, 4) if best_val_score >= 0 else None
         # Save reproducibility metadata alongside the model checkpoint
         meta_path = output_path / "training_metadata.json"
         meta: dict[str, Any] = {
@@ -199,15 +186,11 @@ class RerankerFineTuner:
             "total_parameters": total,
             "num_train_pairs": len(train_samples),
             "num_val_triplets": len(dataset.val),
-            "best_val_score": round(best_val_score, 4),
+            "best_val_score": best,
             "training_duration_seconds": round(duration, 2),
         }
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        logger.info("Checkpoint saved to %s (best_val_score=%.4f)", output_path, best_val_score)
-
-        # CERerankingEvaluator returns a *higher-is-better* MRR@k score;
-        # expose as best_val_loss = 1 - best_val_score for consistent naming.
-        best_val_loss = round(1.0 - best_val_score, 4) if best_val_score >= 0 else 0.0
+        logger.info("Checkpoint saved to %s (best_val_score=%s)", output_path, best)
 
         return FineTuningResult(
             model_name=self.model_name,
@@ -215,8 +198,7 @@ class RerankerFineTuner:
             num_val_triplets=len(dataset.val),
             epochs=epochs,
             learning_rate=learning_rate,
-            best_val_loss=best_val_loss,
-            final_train_loss=0.0,  # CrossEncoder.fit does not expose per-step train loss
+            best_val_score=best,
             training_duration_seconds=round(duration, 2),
             output_path=str(output_path),
             metrics_history=metrics_history,

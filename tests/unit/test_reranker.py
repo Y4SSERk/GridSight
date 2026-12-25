@@ -56,3 +56,51 @@ def test_cross_encoder_scores_order_and_truncate():
     assert results[0].match_type == MatchType.RERANKED
     assert results[0].structured_data["rerank_score"] == 0.9
     assert svc.rerank("q", []) == []
+
+
+def test_rerank_batches_by_length_and_keeps_each_score_with_its_candidate():
+    from unittest.mock import MagicMock
+
+    import gridsight.retrieval.reranker as reranker_mod
+
+    svc = SentenceTransformerRerankerService("any")
+    svc._model = MagicMock()
+    # Score = passage length, so a score attached to the wrong candidate would show.
+    svc._model.predict.side_effect = lambda pairs: [float(len(p)) for _, p in pairs]
+    lengths = [9, 1, 7, 3, 8, 2, 6]
+    cands = [_make_candidate(f"P{i}", "x" * n) for i, n in enumerate(lengths)]
+
+    results = svc.rerank("q", cands, top_k=len(cands))
+
+    assert [r.structured_data["rerank_score"] for r in results] == sorted(
+        map(float, lengths), reverse=True
+    )
+    assert all(r.score == len(r.content_text) for r in results)
+    batches = [[len(p) for _, p in c.args[0]] for c in svc._model.predict.call_args_list]
+    assert all(len(b) <= reranker_mod._RERANK_CHUNK for b in batches)
+    assert [n for b in batches for n in b] == sorted(lengths)
+
+
+def test_rerank_candidates_are_capped_only_when_configured() -> None:
+    from unittest.mock import MagicMock
+
+    from gridsight.config import Settings
+    from gridsight.retrieval.service import RetrievalService
+
+    def svc(cap: int) -> RetrievalService:
+        return RetrievalService(
+            Settings(rerank_max_candidates=cap), MagicMock(), MagicMock(), MagicMock(), MagicMock()
+        )
+
+    assert svc(0)._rerank_candidates(5) == 10  # default: twice the per-channel limit
+    assert svc(8)._rerank_candidates(5) == 8
+    assert svc(30)._rerank_candidates(5) == 10
+
+
+def test_reranker_max_length_comes_from_settings() -> None:
+    from gridsight.config import Settings
+
+    service = get_reranker_service(
+        Settings(reranker_max_length=384, finetuned_reranker_path="none")
+    )
+    assert service.max_length == 384  # type: ignore[attr-defined]

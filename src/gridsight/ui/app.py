@@ -5,7 +5,8 @@ connections or secrets, so the models are loaded once, in the API process.
 
 This entry script injects the theme, gates everything behind the login, draws the sidebar
 (pages, new / recent conversations, service status, account) and runs the selected page from
-``views/``. Shared helpers live in ``common.py``; the conversation in ``chat.py``; the
+``views/``. Shared helpers live in ``common.py``; the conversation in ``chat.py``, with its
+evidence display in ``evidence.py`` and its ticket approval in ``ticket_approval.py``; the
 History, Tickets and Platform pages in ``registry.py``.
 """
 
@@ -19,15 +20,6 @@ import streamlit as st
 from gridsight.ui import common as c
 from gridsight.ui import jobs
 from gridsight.ui.api_client import ApiError
-
-# Re-exported for callers and tests that import them from the entry module.
-from gridsight.ui.common import (  # noqa: F401
-    DEFAULT_SAMPLE_QUERY,
-    MAX_IMAGE_SIZE_BYTES,
-    SAMPLE_QUERIES,
-    check_services_health,
-    validate_uploaded_images,
-)
 
 # Visual theme lives in style.css (kept out of the Python code), injected once per run.
 CUSTOM_CSS = f"<style>{(c.UI_DIR / 'style.css').read_text(encoding='utf-8')}</style>"
@@ -51,7 +43,7 @@ def render_login() -> None:
             submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
         if submitted:
             try:
-                token = c.api().login(username, password)
+                token = c.api().login(username, password, c.visitor_ip())
                 st.session_state["session_token"] = token
                 principal = c.api().me()
             except ApiError as exc:
@@ -122,7 +114,7 @@ def _account_popover() -> None:
         return
     # Claude-style account row: escaped markup (avatar, name, role, chevron) with the popover
     # button laid invisibly over it (CSS), so the whole row opens the account menu.
-    # Letters only ("y.khattach" -> "YK", "tech-01" -> "T"): a digit initial reads as a letter.
+    # Letters only ("a.martin" -> "AM", "tech-01" -> "T"): a digit initial reads as a letter.
     words = re.findall(r"[^\W\d_]+", user.username)
     initials = "".join(w[0] for w in words[:2]).upper() or user.username[:1].upper()
     st.markdown(
@@ -159,11 +151,36 @@ def _account_popover() -> None:
             ),
             unsafe_allow_html=True,
         )
+        _telegram_link()
         if st.button("Log out", key="btn_logout", icon=":material/logout:", type="tertiary"):
             with contextlib.suppress(ApiError):  # the session is dropped locally either way
                 c.api().logout()
             c.end_session()
             st.rerun()
+
+
+def _telegram_link() -> None:
+    """Link the user's Telegram account: a one-time code to send to the bot."""
+    if st.button("Link Telegram", key="btn_telegram", icon=":material/send:", type="tertiary"):
+        try:
+            st.session_state["telegram_code"] = c.api().telegram_link_code()
+        except ApiError as exc:
+            st.session_state["telegram_code"] = None
+            st.caption(
+                "Telegram is not enabled on this server."
+                if exc.status == 404
+                else f"Could not get a code: {exc.detail}"
+            )
+    code = st.session_state.get("telegram_code")
+    if code:
+        minutes = code["expires_in_seconds"] // 60
+        bot = f" @{c.esc(code['bot_username'])}" if code.get("bot_username") else ""
+        st.caption(
+            f"In Telegram, send **/link {c.esc(code['code'])}** to the GridSight bot{bot} "
+            f"within {minutes} minutes."
+        )
+        if code.get("link"):
+            st.link_button("Open in Telegram", code["link"], icon=":material/open_in_new:")
 
 
 def render_sidebar(assistant: st.Page, on_assistant: bool = True) -> None:
@@ -236,11 +253,6 @@ def main() -> None:
         initial_sidebar_state="expanded",
     )
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
-    if c.principal() is None:
-        render_login()
-        return
-
-    st.logo(str(c.UI_DIR / "static" / "logo.svg"), icon_image=str(c.UI_DIR / "static" / "mark.svg"))
     assistant = st.Page(
         c.UI_DIR / "views" / "assistant.py",
         title="Assistant",
@@ -259,7 +271,19 @@ def main() -> None:
             c.UI_DIR / "views" / "platform.py", title="Platform", icon=":material/monitor_heart:"
         ),
     ]
-    page = st.navigation(pages, position="sidebar")
+    signed_in = c.principal() is not None
+    # Declared on the sign-in page too: otherwise the menu stays on screen after "Log out", and
+    # an address such as /tickets is lost at sign-in.
+    page = st.navigation(pages, position="sidebar" if signed_in else "hidden")
+    if not signed_in:
+        # After "Log out" the sidebar would stay open and empty beside the sign-in form.
+        st.markdown(
+            '<style>[data-testid="stSidebar"] { display: none; }</style>', unsafe_allow_html=True
+        )
+        render_login()
+        return
+
+    st.logo(str(c.UI_DIR / "static" / "logo.svg"), icon_image=str(c.UI_DIR / "static" / "mark.svg"))
     jobs.collect()  # answers finished in the background go to their conversations first
     render_sidebar(assistant, on_assistant=page.url_path == assistant.url_path)
     page.run()

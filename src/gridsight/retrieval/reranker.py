@@ -60,7 +60,7 @@ class NoOpRerankerService:
 
     def rerank(
         self,
-        query: str,
+        query: str,  # noqa: ARG002 - same signature as the real reranker (called by keyword)
         candidates: list[RetrievedElement],
         top_k: int = 3,
     ) -> list[RetrievedElement]:
@@ -69,11 +69,15 @@ class NoOpRerankerService:
 
 
 class SentenceTransformerRerankerService:
-    """Production cross-encoder reranker using BAAI/bge-reranker-v2-m3.
+    """Cross-encoder reranker (BAAI/bge-reranker-v2-m3 by default).
 
-    Accepts either a HuggingFace model id or a local directory path so that
-    a fine-tuned checkpoint produced by RerankerFineTuner can be loaded directly.
+    Accepts a Hugging Face model id or a local directory, so a fine-tuned checkpoint produced
+    by RerankerFineTuner loads the same way.
     """
+
+    # Scores are relevance probabilities (sigmoid of a single logit), comparable across
+    # queries: RetrievalService may abstain when even the best passage scores too low.
+    calibrated = True
 
     def __init__(
         self,
@@ -105,6 +109,15 @@ class SentenceTransformerRerankerService:
         """Load the cross-encoder now instead of on the first query."""
         _ = self.model
 
+    def score_pairs(self, query: str, passages: list[str]) -> list[float]:
+        """Relevance probability of each passage for `query`, in input order."""
+        if not passages:
+            return []
+        pairs: list[Any] = [(query, p) for p in passages]
+        with model_slot():
+            scores: Any = self.model.predict(pairs)
+        return [float(s) for s in scores]
+
     def rerank(
         self,
         query: str,
@@ -120,123 +133,49 @@ class SentenceTransformerRerankerService:
         pairs: list[Any] = [(query, cand.content_text) for cand in candidates]
         model = self.model
         # Scored a few pairs at a time (same scores): on CPU the whole list can take tens of
-        # seconds, and a stopped request must not wait for all of it.
-        raw_scores: list[float] = []
-        for start in range(0, len(pairs), _RERANK_CHUNK):
+        # seconds, and a stopped request must not wait for all of it. Pairs of similar length
+        # go in the same call: each call is padded to its longest pair, and padding is masked
+        # out of the scores, so grouping by length only removes wasted compute.
+        order = sorted(range(len(pairs)), key=lambda i: len(candidates[i].content_text))
+        raw_scores: list[float] = [0.0] * len(pairs)
+        for start in range(0, len(order), _RERANK_CHUNK):
             raise_if_cancelled()
+            batch = order[start : start + _RERANK_CHUNK]
             with model_slot():
-                chunk: Any = model.predict(pairs[start : start + _RERANK_CHUNK])
-            raw_scores.extend(float(s) for s in chunk)
+                chunk: Any = model.predict([pairs[i] for i in batch])
+            for i, score in zip(batch, chunk, strict=True):
+                raw_scores[i] = float(score)
 
-        scored: list[tuple[float, RetrievedElement]] = []
-        for idx, cand in enumerate(candidates):
-            scored.append((raw_scores[idx], cand))
-
-        scored.sort(key=lambda pair: (-pair[0], pair[1].page_number, pair[1].element_id))
-        top_candidates = scored[:top_k]
-
-        return _as_reranked(top_candidates)
+        scored = sorted(
+            zip(raw_scores, candidates, strict=True),
+            key=lambda pair: (-pair[0], pair[1].page_number, pair[1].element_id),
+        )
+        return _as_reranked(scored[:top_k])
 
 
-class FineTunedRerankerService:
-    """Cross-encoder reranker that loads a fine-tuned checkpoint from a local path.
-
-    Wraps SentenceTransformerRerankerService with graceful fallback: if the
-    checkpoint directory does not exist or cannot be loaded, the service falls
-    back to the pretrained base model and logs a warning.
-    """
-
-    def __init__(
-        self,
-        checkpoint_path: str,
-        fallback_model: str = "BAAI/bge-reranker-v2-m3",
-        strict: bool = False,
-    ) -> None:
-        self.checkpoint_path = checkpoint_path
-        self.fallback_model = fallback_model
-        self.strict = strict
-        self.is_fallback: bool = False
-        self._delegate: SentenceTransformerRerankerService | None = None
-
-    @property
-    def delegate(self) -> SentenceTransformerRerankerService:
-        """Return the underlying reranker, loading the checkpoint or falling back."""
-        if self._delegate is None:
-            path = Path(self.checkpoint_path)
-            if path.exists() and any(path.iterdir()):
-                logger.info("FineTunedRerankerService: loading checkpoint from %s", path)
-                try:
-                    self._delegate = SentenceTransformerRerankerService(str(path))
-                    # Trigger load to surface errors early
-                    _ = self._delegate.model
-                    self.is_fallback = False
-                except Exception as exc:
-                    if self.strict:
-                        raise RuntimeError(
-                            f"FineTunedRerankerService: failed to load checkpoint at '{path}': {exc}"
-                        ) from exc
-                    logger.warning(
-                        "FineTunedRerankerService: failed to load checkpoint %s (%s). "
-                        "Falling back to pretrained %s.",
-                        path,
-                        exc,
-                        self.fallback_model,
-                    )
-                    self._delegate = SentenceTransformerRerankerService(self.fallback_model)
-                    self.is_fallback = True
-            else:
-                if self.strict:
-                    raise FileNotFoundError(
-                        f"FineTunedRerankerService: checkpoint path '{path}' does not exist or is empty."
-                    )
-                logger.warning(
-                    "FineTunedRerankerService: checkpoint path %s not found or empty. "
-                    "Falling back to pretrained %s.",
-                    path,
-                    self.fallback_model,
-                )
-                self._delegate = SentenceTransformerRerankerService(self.fallback_model)
-                self.is_fallback = True
-        return self._delegate
-
-    def warm_up(self) -> None:
-        """Load the checkpoint (or the fallback) now instead of on the first query."""
-        self.delegate.warm_up()
-
-    def rerank(
-        self,
-        query: str,
-        candidates: list[RetrievedElement],
-        top_k: int = 3,
-    ) -> list[RetrievedElement]:
-        """Rerank using fine-tuned checkpoint (or pretrained fallback)."""
-        return self.delegate.rerank(query, candidates, top_k)
+def active_reranker_name(cfg: Settings) -> str:
+    """The promoted fine-tuned checkpoint's path when there is one, else the pretrained name."""
+    finetuned = Path(cfg.finetuned_reranker_path)
+    return str(finetuned) if (finetuned / "config.json").is_file() else cfg.reranker_model
 
 
-def get_reranker_service(
-    settings: Settings | None = None,
-    checkpoint_path: str | None = None,
-) -> RerankerService:
-    """Shared reranker: an explicit checkpoint, else a promoted fine-tuned one, else pretrained.
+def get_reranker_service(settings: Settings | None = None) -> RerankerService:
+    """Shared reranker: a promoted fine-tuned checkpoint when there is one, else pretrained.
 
-    `checkpoint_path` returns a FineTunedRerankerService (falls back to the pretrained model
-    if the checkpoint cannot be loaded).
+    A checkpoint promoted by the adapter import or `gridsight finetune-reranker` (it beat the
+    pretrained model on the held-out test questions) replaces the pretrained reranker.
     """
     cfg = settings or get_settings()
-    if checkpoint_path:
-        return FineTunedRerankerService(
-            checkpoint_path=checkpoint_path, fallback_model=cfg.reranker_model
-        )
-    # A checkpoint promoted by `gridsight finetune-reranker` (it beat the pretrained model on
-    # the held-out ablation) replaces the pretrained reranker.
-    finetuned = Path(cfg.finetuned_reranker_path)
-    if (finetuned / "config.json").is_file():
-        logger.info("Using fine-tuned reranker from %s", finetuned)
-        return _shared_reranker(str(finetuned), "")
-    return _shared_reranker(cfg.reranker_model, cfg.reranker_revision)
+    name = active_reranker_name(cfg)
+    if name != cfg.reranker_model:
+        logger.info("Using fine-tuned reranker from %s", name)
+        return _shared_reranker(name, "", cfg.reranker_max_length)
+    return _shared_reranker(cfg.reranker_model, cfg.reranker_revision, cfg.reranker_max_length)
 
 
 @lru_cache(maxsize=2)
-def _shared_reranker(model_name: str, revision: str) -> SentenceTransformerRerankerService:
+def _shared_reranker(
+    model_name: str, revision: str, max_length: int = 512
+) -> SentenceTransformerRerankerService:
     """One loaded cross-encoder per model (and pinned commit) per process."""
-    return SentenceTransformerRerankerService(model_name, revision=revision)
+    return SentenceTransformerRerankerService(model_name, max_length=max_length, revision=revision)

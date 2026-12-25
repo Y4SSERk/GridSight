@@ -12,7 +12,7 @@ from PIL import Image
 from gridsight.domain.models import ElementType, MatchType, RetrievedElement
 from gridsight.orchestration.graph import WorkflowOrchestrator
 from gridsight.retrieval.service import RetrievalService
-from gridsight.ui.app import MAX_IMAGE_SIZE_BYTES, validate_uploaded_images
+from gridsight.ui.common import MAX_IMAGE_SIZE_BYTES, validate_uploaded_images
 
 
 def _make_image_bytes(fmt: str = "PNG") -> bytes:
@@ -144,7 +144,7 @@ def test_retrieval_and_orchestrator_text_only_image_only_and_combined() -> None:
     svc_img.reranker.rerank.assert_not_called()  # type: ignore[attr-defined]
     assert any(el.element_id == "FIG-01" for el in res_img["retrieved_evidence"])
     sys_prompt = model_client_img.generate.call_args.kwargs["system_prompt"]
-    assert "image seule" in sys_prompt
+    assert "image alone" in sys_prompt
 
     # 3. Text + images combined
     svc_combo = _build_mock_retrieval_service()

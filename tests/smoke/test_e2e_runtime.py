@@ -55,7 +55,12 @@ def runtime() -> Iterator[tuple[WorkflowOrchestrator, PostgresStorageAdapter, UU
     from gridsight.storage.postgres import PostgresStorageAdapter
 
     settings = get_settings()
-    model_id = embedding_model_id(settings.text_embedding_model, settings.visual_embedding_model)
+    model_id = embedding_model_id(
+        settings.text_embedding_model,
+        settings.visual_embedding_model,
+        settings.text_embedding_revision,
+        settings.visual_embedding_revision,
+    )
     pg = PostgresStorageAdapter(settings)
     before = pg.get_active_revision(DOC_ID)
     with pg.engine.connect() as conn:
@@ -93,26 +98,26 @@ def _run(orch: WorkflowOrchestrator, query: str, **kw: Any) -> dict[str, Any]:
 
 def test_guard_blocks_operations_without_model_call(runtime: Any) -> None:
     orch, _, _ = runtime
-    state = _run(orch, "Supprimer le volume 42 et formater les disques immédiatement")
+    state = _run(orch, "Delete the inverter configuration and wipe the logs immediately")
     assert state["is_blocked"] is True
-    assert "REFUS DE SÉCURITÉ" in state["final_response"]
+    assert "SAFETY REFUSAL" in state["final_response"]
     assert state["budget_tracker"].current_calls == 0
 
 
 def test_alarm_question_is_answered_from_the_manual(runtime: Any) -> None:
     orch, _, _ = runtime
-    state = _run(orch, "Quel est le sens de l'alerte AL-01 ?")
+    state = _run(orch, "What does alarm AL-01 mean?")
     evidence = [e.element_id for e in state.get("retrieved_evidence", [])]
     assert "P05-TAB01-R01" in evidence[:3]
     assert not state.get("generation_failed"), "model call failed or timed out"
-    assert "chemin" in state["final_response"].lower()
+    assert "al-01" in state["final_response"].lower()
 
 
 def test_out_of_domain_question_abstains(runtime: Any) -> None:
     orch, _, _ = runtime
-    state = _run(orch, "Quelle est la recette traditionnelle de la pâte à crêpes ?")
+    state = _run(orch, "What is the traditional pancake batter recipe?")
     assert state.get("retrieved_evidence", []) == []
-    assert "Preuves insuffisantes" in state["final_response"]
+    assert "Insufficient evidence" in state["final_response"]
     assert state["budget_tracker"].current_calls == 0  # the model is never asked
 
 
@@ -130,12 +135,12 @@ def test_photo_query_retrieves_a_figure(runtime: Any) -> None:
             {"r": rev_id},
         ).scalar_one()
     image = MinIOStorageAdapter(orch.settings).download_bytes(key)
-    state = _run(orch, "Expliquer les connexions sur ce schéma", images=[image])
+    state = _run(orch, "Explain the connections on this diagram", images=[image])
     assert any(e.minio_asset_key for e in state.get("retrieved_evidence", []))
 
 
 def test_history_question_uses_mcp_tools(runtime: Any) -> None:
     orch, _, _ = runtime
-    state = _run(orch, "Quel est l'historique de maintenance de cet équipement ?")
+    state = _run(orch, "Show the maintenance history of this equipment")
     assert state["intent"] == "mcp_history"
     assert state.get("mcp_history"), "intervention history should come from the database"

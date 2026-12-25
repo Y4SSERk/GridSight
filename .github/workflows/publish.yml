@@ -1,0 +1,138 @@
+name: publish
+
+# Builds the GridSight image, deploys the whole stack from it on a clean machine, asks it real
+# questions, and only then gives it its public tag (`latest` on main, `edge` on the working
+# branch, the version on a v* tag). A server deploys with that image: README, "Deployment".
+
+on:
+  push:
+    branches: [main, refactor/gridsight-refit]
+    tags: ["v*"]
+    paths-ignore: ["**.md"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/y4sserk/gridsight-app
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write   # push the image to this repository's registry
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign in to the registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push (not tested yet, tagged with the commit only)
+        run: |
+          docker build --pull -t "$IMAGE:sha-$GITHUB_SHA" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.licenses=MIT .
+          docker push --quiet "$IMAGE:sha-$GITHUB_SHA"
+
+  deploy-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: image
+    permissions:
+      contents: read
+      packages: read
+    env:
+      GRIDSIGHT_IMAGE: ghcr.io/y4sserk/gridsight-app:sha-${{ github.sha }}
+      COMPOSE: docker compose --env-file .env -f docker/docker-compose.yml --profile app --profile share
+      # The API's limits leave room on the 16 GB runner for the local LLM and the ingestion.
+      QUESTION: How many kelvin above its neighbours must a hot cell be before the module is replaced?
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space (the models take about 6 GB)
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc && df -h /
+      - name: Sign in to the registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Local LLM (no API key in CI)
+        run: |
+          docker run -d --name ollama -p 11434:11434 ollama/ollama:latest
+          docker exec ollama ollama pull llama3.2:3b >/dev/null 2>&1
+      - name: Configure and start
+        run: |
+          python3 docker/make_env.py
+          echo "RERANKER_MODEL=BAAI/bge-reranker-base" >> .env
+          echo "RERANKER_REVISION=2cfc18c9415c912f9d8155881c133215df768a70" >> .env
+          $COMPOSE up -d --no-build --quiet-pull api ui proxy purge
+          for _ in $(seq 60); do
+            curl -fsk https://localhost/api/health >/dev/null && exit 0; sleep 5
+          done
+          echo "the API did not start"; exit 1
+      - name: Account, equipment and a synthetic manual
+        run: |
+          PASSWORD="$(openssl rand -hex 16)"
+          echo "::add-mask::$PASSWORD"
+          echo "GRIDSIGHT_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
+          docker exec -e PASSWORD="$PASSWORD" gridsight-api python -c "
+          import os
+          from gridsight.security.auth import AuthService
+          AuthService().set_password('tech-01', os.environ['PASSWORD'])"
+          docker exec gridsight-api gridsight add-equipment CI-INV-01 --name "CI inverter" --model test --site CI
+          docker exec gridsight-api gridsight grant tech-01 CI-INV-01 --permissions read ticket_create
+          mkdir -m 777 manual
+          docker run --rm -v "$PWD/manual:/out" -v "$PWD/docker:/scripts:ro" "$GRIDSIGHT_IMAGE" \
+            python /scripts/make_test_manual.py /out/manual.pdf
+          $COMPOSE run --rm --no-deps -T -v "$PWD/manual:/manual:ro" api \
+            gridsight ingest /manual/manual.pdf --document-id CI-MANUAL --revision 1 --title "Hot spot procedure"
+      - name: Check the deployment at https://localhost
+        run: |
+          python3 docker/check_deployment.py https://localhost --insecure \
+            --user tech-01 --equipment CI-INV-01 --question "$QUESTION" --expect 40
+      - name: Check it through a public link
+        run: |
+          $COMPOSE up -d --no-build --quiet-pull share
+          for _ in $(seq 30); do
+            URL="$(docker logs gridsight-share 2>&1 | grep -om1 'https://[a-z0-9-]*\.trycloudflare\.com' || true)"
+            [ -n "$URL" ] && break; sleep 2
+          done
+          [ -n "$URL" ] || { docker logs gridsight-share; exit 1; }
+          echo "::add-mask::$URL"
+          for _ in $(seq 24); do curl -fs "$URL/api/health" >/dev/null && break; sleep 5; done
+          python3 docker/check_deployment.py "$URL" \
+            --user tech-01 --equipment CI-INV-01 --question "$QUESTION" --expect 40
+          $COMPOSE rm -sf share
+      - name: Logs and memory
+        if: always()
+        run: |
+          docker stats --no-stream || true
+          docker logs --tail 60 gridsight-api || true
+          docker logs --tail 20 gridsight-proxy || true
+
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: deploy-test
+    permissions:
+      packages: write   # add the public tag to the tested image
+    steps:
+      - name: Tag the tested image
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          case "$REF_TYPE:$REF_NAME" in
+            tag:*) TAG="$REF_NAME" ;;
+            branch:main) TAG=latest ;;
+            *) TAG=edge ;;
+          esac
+          docker buildx imagetools create -t "$IMAGE:$TAG" "$IMAGE:sha-$GITHUB_SHA"
+          echo "Released \`$IMAGE:$TAG\`" >> "$GITHUB_STEP_SUMMARY"

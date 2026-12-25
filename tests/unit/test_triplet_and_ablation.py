@@ -14,7 +14,6 @@ from gridsight.experiment.triplet_generator import (
     Triplet,
     TripletDataset,
     TripletGenerator,
-    _extract_codes,
     _extract_keywords,
     _page_to_split,
 )
@@ -40,7 +39,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P01-PARA01",
             "element_type": "text_para",
             "page_number": 1,
-            "content_text": "Ce manuel décrit les procédures de maintenance de la centrale PV-SITE 01.",
+            "content_text": "This manual describes the maintenance procedures of the PV-SITE 01 plant.",
         }
     )
     elements.append(
@@ -48,7 +47,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P02-PARA01",
             "element_type": "text_para",
             "page_number": 2,
-            "content_text": "L'architecture dual-controller offre une redondance via les chemins string DC INV-01 et INV-02.",
+            "content_text": "The plant splits its DC strings between the two inverters INV-01 and INV-02.",
         }
     )
     elements.append(
@@ -56,7 +55,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P02-TAB01-R01",
             "element_type": "table_row",
             "page_number": 2,
-            "content_text": "Composant: Contrôleur A | Statut: Actif | Mode: Primary | Firmware: v4.2.1",
+            "content_text": "Component: Inverter INV-01 | Status: Active | Mode: MPPT | Firmware: v4.2.1",
         }
     )
     elements.append(
@@ -64,7 +63,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P03-PARA01",
             "element_type": "text_para",
             "page_number": 3,
-            "content_text": "Le protocole MPIO assure le basculement automatique entre les chemins redondants CTRL-A et CTRL-B.",
+            "content_text": "Each tracker row is driven by its own controller, TRK-01 to TRK-12.",
         }
     )
     elements.append(
@@ -72,7 +71,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P05-PARA01",
             "element_type": "text_para",
             "page_number": 5,
-            "content_text": "La procédure PROC-PV-01 définit les étapes de remplacement d'un disque défectueux B03.",
+            "content_text": "Procedure PROC-PV-01 defines the steps to replace the blown string fuse B03.",
         }
     )
 
@@ -82,7 +81,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P04-TAB01-R01",
             "element_type": "table_row",
             "page_number": 4,
-            "content_text": "Code AL-01 : Dégradation chemin optique string DC | Sévérité: Critique",
+            "content_text": "Code AL-01: Insulation fault on the DC string | Severity: Critical",
         }
     )
     elements.append(
@@ -90,7 +89,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P04-TAB01-R02",
             "element_type": "table_row",
             "page_number": 4,
-            "content_text": "Code AL-02 : Défaillance ventilateur onduleur | Sévérité: Avertissement",
+            "content_text": "Code AL-02: Inverter cooling fan failure | Severity: Warning",
         }
     )
     elements.append(
@@ -98,7 +97,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P04-PARA01",
             "element_type": "text_para",
             "page_number": 4,
-            "content_text": "Le panneau de voyants LED indique l'état de chaque composant de la centrale PV-SITE 01.",
+            "content_text": "The LED status panel shows the state of every component of the PV-SITE 01 plant.",
         }
     )
 
@@ -108,7 +107,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P06-PARA01",
             "element_type": "text_para",
             "page_number": 6,
-            "content_text": "Le circuit d'approbation humaine impose une validation HMAC avant toute création de ticket.",
+            "content_text": "The human approval circuit requires an HMAC validation before any ticket is created.",
         }
     )
     elements.append(
@@ -116,7 +115,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P07-PARA01",
             "element_type": "text_para",
             "page_number": 7,
-            "content_text": "Les interventions passées sont enregistrées avec les identifiants INC-104 à INC-130.",
+            "content_text": "Past interventions are recorded under the identifiers INC-104 to INC-130.",
         }
     )
     elements.append(
@@ -124,7 +123,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P08-PARA01",
             "element_type": "text_para",
             "page_number": 8,
-            "content_text": "Annexe technique : spécifications des connecteurs optiques LC/UPC et câbles multimode OM4.",
+            "content_text": "Technical appendix: specifications of the MC4 connectors and the 6 mm2 solar cables.",
         }
     )
     elements.append(
@@ -132,7 +131,7 @@ def _make_elements() -> list[dict[str, str | int]]:
             "element_id": "P09-PARA01",
             "element_type": "text_para",
             "page_number": 9,
-            "content_text": "Glossaire : EL (électroluminescence), IR (infrarouge), PID (dégradation induite par potentiel).",
+            "content_text": "Glossary: EL (electroluminescence), IR (infrared), PID (potential induced degradation).",
         }
     )
 
@@ -163,20 +162,11 @@ class TestPageToSplit:
 class TestKeywordAndCodeExtraction:
     """Test helper extraction functions."""
 
-    def test_extract_keywords_french(self) -> None:
-        text = "Le protocole MPIO assure le basculement automatique entre les chemins."
+    def test_extract_keywords(self) -> None:
+        text = "The single-axis tracker follows the sun from east to west."
         keywords = _extract_keywords(text, max_keywords=3)
         assert len(keywords) > 0
         assert all(len(k) >= 4 for k in keywords)
-
-    def test_extract_codes_from_alarm_text(self) -> None:
-        text = "Code AL-01 : Dégradation chemin optique INV-01"
-        codes = _extract_codes(text)
-        assert "AL-01" in codes
-        assert "INV-01" in codes
-
-    def test_extract_codes_empty_text(self) -> None:
-        assert _extract_codes("aucun code technique ici") == []
 
 
 class TestTripletGenerator:
@@ -285,13 +275,13 @@ class TestTripletGenerator:
                 "element_id": "LONG1",
                 "element_type": "text_para",
                 "page_number": 1,
-                "content_text": "Ce paragraphe est suffisamment long pour générer des requêtes de test.",
+                "content_text": "This paragraph is long enough to generate test queries.",
             },
             {
                 "element_id": "LONG2",
                 "element_type": "text_para",
                 "page_number": 2,
-                "content_text": "Un autre paragraphe long pour servir de négatif pendant la génération.",
+                "content_text": "Another long paragraph to serve as a negative during generation.",
             },
         ]
         gen = TripletGenerator(seed=42)
@@ -363,6 +353,52 @@ class TestAblationRunner:
         names = {r.condition for r in report.results}
         assert names == {"no_reranker", "pretrained_reranker"}
         assert "finetuned_reranker" in report.metadata["conditions_skipped"]
+
+    def test_failed_searches_are_reported_not_scored(self, tmp_path) -> None:
+        from gridsight.config import Settings
+        from gridsight.experiment.ablation import AblationRunner
+
+        dataset = TripletDataset(test=[_triplet("q1", "GOOD"), _triplet("q2", "GOOD")])
+        svc = MagicMock()
+        # q1 finds the positive first; q2's search fails (e.g. Qdrant down).
+        svc.search_hybrid.side_effect = [[_el("GOOD")], ConnectionError("qdrant down")] * 2
+        with (
+            patch("gridsight.storage.postgres.PostgresStorageAdapter"),
+            patch("gridsight.storage.qdrant.QdrantStorageAdapter"),
+            patch("gridsight.retrieval.service.RetrievalService", return_value=svc),
+        ):
+            report = AblationRunner(
+                settings=Settings(), checkpoint_path=str(tmp_path / "no-ckpt")
+            ).run(dataset)
+        r = {x.condition: x for x in report.results}["no_reranker"]
+        assert r.num_queries == 1 and r.failed_queries == 1
+        assert r.mrr_at_10 == 1.0  # the failure is not averaged in as a miss
+        assert "qdrant down" in r.per_query_details[1]["error"]
+        assert json.loads(report.to_json())["results"][0]["failed_queries"] == 1
+        # Scored on different queries than a clean run: no condition is declared best.
+        assert report.best_condition == ""
+        assert "no_reranker" in report.metadata["conditions_with_failed_searches"]
+
+    def test_all_failed_searches_give_no_best_condition(self, tmp_path) -> None:
+        from gridsight.config import Settings
+        from gridsight.experiment.ablation import AblationRunner
+
+        svc = MagicMock()
+        svc.search_hybrid.side_effect = ConnectionError("down")
+        with (
+            patch("gridsight.storage.postgres.PostgresStorageAdapter"),
+            patch("gridsight.storage.qdrant.QdrantStorageAdapter"),
+            patch("gridsight.retrieval.service.RetrievalService", return_value=svc),
+        ):
+            report = AblationRunner(
+                settings=Settings(), checkpoint_path=str(tmp_path / "no-ckpt")
+            ).run(TripletDataset(test=[_triplet("q1", "GOOD")]))
+        assert report.best_condition == ""
+        assert all(x.num_queries == 0 and x.failed_queries == 1 for x in report.results)
+        # Nothing scored: metrics are null in the report, not 0.0, and absent from scores().
+        row = json.loads(report.to_json())["results"][0]
+        assert row["mrr_at_10"] is None and row["ndcg_at_5"] is None
+        assert report.results[0].scores() == {}
 
     def test_report_serialization(self, tmp_path) -> None:
         parsed = json.loads(self._run(["GOOD"], tmp_path).to_json())
