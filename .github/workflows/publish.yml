@@ -33,7 +33,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Build and push (untested: tagged with the commit only)
+      - name: Build and push (not tested yet, tagged with the commit only)
         run: |
           docker build --pull -t "$IMAGE:sha-$GITHUB_SHA" \
             --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
